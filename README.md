@@ -342,7 +342,7 @@ await workspaceDb.insert(comments).values({ taskId, body }); // throws MissingSc
 
 The check covers select roots, joined tables, inserts, updates, deletes, `db.query.<name>` roots, and nested `with` includes. Pass `unscopedTables: []` when every table should have a rule. Aliases of listed tables are allowed. A table cannot be both ruled and listed.
 
-For `db.query.<name>`, the wrapper resolves the table behind the key from Drizzle's relational schema and fails closed when it cannot. It also throws when the table has a rule that does not declare that `queryName`, because that root would otherwise run unscoped.
+For `db.query.<name>`, the wrapper reads the table from Drizzle's relational query builder, on both the callback/SQL API and the RQBv2 object-filter API, and fails closed when it cannot. It also throws when the table has a rule that does not declare that `queryName`, because that root would otherwise run unscoped.
 
 A table that fails this check needs a decision: give it a rule, list it as unscoped, or reach it through `_unsafeUnscopedDb` where the bypass is visible in review.
 

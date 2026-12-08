@@ -207,6 +207,32 @@ describe("unscopedTables and the relational query API", () => {
     expect(() => withoutSchema.findMany()).toThrow('cannot resolve the table for "db.query.users"');
   });
 
+  it("reads the root table from the query builder when there is no relational schema", async () => {
+    // The RQBv2 line has no `db._.schema`; its query builders still carry their table.
+    const listed = createRelationalWithGuard(
+      { ...fakeQuery(), table: usersTbl },
+      "users",
+      declaredOptions,
+      undefined,
+    );
+    const unlisted = createRelationalWithGuard(
+      { ...fakeQuery(), table: tasksTbl },
+      "tasks",
+      declaredOptions,
+      undefined,
+    );
+    const notATable = createRelationalWithGuard(
+      { ...fakeQuery(), table: "users" },
+      "users",
+      declaredOptions,
+      undefined,
+    );
+
+    await expect(listed.findMany()).resolves.toEqual([]);
+    expect(() => unlisted.findMany()).toThrow(MissingScopeRuleError);
+    expect(() => notATable.findMany()).toThrow('cannot resolve the table for "db.query.users"');
+  });
+
   it("fails closed for a ruled table reached through a db.query key its rule does not name", () => {
     const guarded = createRelationalWithGuard(fakeQuery(), "projects", declaredOptions, resolver);
 

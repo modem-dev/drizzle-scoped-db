@@ -44,6 +44,7 @@ export function createRelationalWithGuard<TScope, TTableQuery extends Relational
         return wrapWithGuard(
           bindRelationalMethod(target, prop),
           queryName,
+          getQueryRootTable(target),
           options,
           relationalSchema,
         );
@@ -56,11 +57,12 @@ export function createRelationalWithGuard<TScope, TTableQuery extends Relational
 function wrapWithGuard<TScope, TResult>(
   originalMethod: RelationalMethod<unknown, TResult>,
   queryName: string,
+  rootTable: object | undefined,
   options: NormalizedCreateScopedDbOptions<TScope>,
   relationalSchema: RelationalSchemaResolver | undefined,
 ): RelationalMethod<unknown, TResult> {
   return (config) => {
-    assertUnscopedRootAllowed(queryName, options, relationalSchema);
+    assertUnscopedRootAllowed(queryName, rootTable, options, relationalSchema);
     if (!relationalSchema) {
       assertNoRelationalWith(config, queryName);
       return originalMethod(config);
@@ -84,6 +86,7 @@ function wrapWithGuard<TScope, TResult>(
  */
 function assertUnscopedRootAllowed<TScope>(
   queryName: string,
+  rootTable: object | undefined,
   options: NormalizedCreateScopedDbOptions<TScope>,
   relationalSchema: RelationalSchemaResolver | undefined,
 ): void {
@@ -91,7 +94,7 @@ function assertUnscopedRootAllowed<TScope>(
     return;
   }
 
-  const table = relationalSchema?.tableForTsName(queryName);
+  const table = rootTable ?? relationalSchema?.tableForTsName(queryName);
   if (!table) {
     throw new Error(
       `Scoped relational query cannot resolve the table for "db.query.${queryName}", so it cannot be checked against unscopedTables.`,
@@ -103,6 +106,16 @@ function assertUnscopedRootAllowed<TScope>(
       `Table "${getTableLabel(table)}" has a scope rule, but none with queryName "${queryName}", so "db.query.${queryName}" cannot be scoped.`,
     );
   }
+}
+
+/**
+ * Read the table a Drizzle relational query builder was created for. Both relational APIs keep it
+ * on the builder, and it is the only source on the RQBv2 line, which has no `db._.schema` to
+ * resolve a `db.query` key through.
+ */
+function getQueryRootTable(tableQuery: object): object | undefined {
+  const table = (tableQuery as { table?: unknown }).table;
+  return table && typeof table === "object" ? table : undefined;
 }
 
 function getRelationalAdapter(tableQuery: object): RelationalQueryAdapter {

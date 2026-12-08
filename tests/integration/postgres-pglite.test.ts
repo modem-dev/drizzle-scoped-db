@@ -604,6 +604,45 @@ describe("Postgres/PGlite integration", () => {
     },
   );
 
+  it.skipIf(!supportsRqbV2RelationalQuery)(
+    "checks RQBv2 relational roots against unscopedTables",
+    async () => {
+      const db = await createPgRqbV2RelationalDb();
+      try {
+        await seedPgProjects(db);
+        await seedPgTasks(db);
+        const rules = [
+          scopeByColumn(pgProjects, pgProjects.workspaceId, { queryName: "projectsTbl" }),
+        ];
+
+        const listedDb = createScopedDb(db, {
+          scopeName: "workspace",
+          scopeValue: "workspace-1",
+          strict: false,
+          rules,
+          unscopedTables: [pgTasks],
+        });
+        // tasksTbl has no rule but is listed, so the root runs unscoped.
+        expect(await listedDb.query.tasksTbl.findMany()).toHaveLength(4);
+        expect(await listedDb.query.projectsTbl.findMany()).toEqual([
+          expect.objectContaining({ id: "project-1" }),
+        ]);
+
+        const closedDb = createScopedDb(db, {
+          scopeName: "workspace",
+          scopeValue: "workspace-1",
+          strict: false,
+          rules,
+          unscopedTables: [],
+        });
+        expect(() => closedDb.query.tasksTbl.findMany()).toThrow(MissingScopeRuleError);
+        expect(await closedDb.query.projectsTbl.findMany()).toHaveLength(1);
+      } finally {
+        await closePgIntegrationDb(db);
+      }
+    },
+  );
+
   it("validates scoped inserts before executing real Postgres writes", async () => {
     const db = await createPgIntegrationDb();
     try {
