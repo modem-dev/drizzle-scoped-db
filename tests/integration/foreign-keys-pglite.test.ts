@@ -36,7 +36,8 @@ const fkTightTasks = pgTable(
   ],
 );
 
-describe("findUnscopedForeignKeys against the real PGlite driver", () => {
+// PGlite starts cold in each test file, which can take several seconds under coverage on CI.
+describe("findUnscopedForeignKeys against the real PGlite driver", { timeout: 20_000 }, () => {
   it("reports exactly the foreign key that Postgres lets cross workspaces", async () => {
     const client = new PGlite();
     const db = drizzle({ client });
