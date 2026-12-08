@@ -40,7 +40,8 @@ async function createUuidSchema(db: PgIntegrationDb): Promise<void> {
   ]);
 }
 
-describe("scoped references against the real PGlite driver", () => {
+// PGlite starts cold in each test file, which can take several seconds under coverage on CI.
+describe("scoped references against the real PGlite driver", { timeout: 20_000 }, () => {
   it("accepts a reference the database stores in another form than it was written in", async () => {
     const db = await createPgIntegrationDb();
     try {
