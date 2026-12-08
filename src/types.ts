@@ -156,6 +156,25 @@ export type ScopedDbErrors<TScope> = {
   invalidConflictTarget?: (tableName: string, scopeName: string, scopeValue: TScope) => Error;
 };
 
+/** One use of an unsafe escape hatch, reported to `onUnsafeAccess` before the raw handle is returned. */
+export type UnsafeAccess<TScope> = {
+  /** Human-readable scope name of the wrapper the escape was taken from. */
+  scopeName: string;
+  /** Scope value of the wrapper the escape was taken from. */
+  scopeValue: TScope;
+} & (
+  | {
+      /** A read of the unscoped DB property (`_unsafeUnscopedDb` unless renamed). */
+      escape: "unscopedDb";
+    }
+  | {
+      /** A `.$unsafeUnscoped()` call on a scoped insert. */
+      escape: "unsafeUnscoped";
+      /** Table the scoped insert targets. */
+      tableName: string;
+    }
+);
+
 /** Options for creating a scoped Drizzle wrapper. */
 export type CreateScopedDbOptions<
   TScope,
@@ -184,6 +203,11 @@ export type CreateScopedDbOptions<
   extensions?: (scopeValue: TScope, scopeName: string) => TExtensions;
   /** Optional error factories. */
   errors?: ScopedDbErrors<TScope>;
+  /**
+   * Called synchronously each time an unsafe escape hatch is used, before the raw Drizzle handle is
+   * returned. Use it to log or count escapes; throw from it to refuse the access.
+   */
+  onUnsafeAccess?: (access: UnsafeAccess<TScope>) => void;
 };
 
 /**

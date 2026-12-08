@@ -37,7 +37,15 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
       },
       get(_target, property) {
         if (property === "$unsafeUnscoped") {
-          return () => raw;
+          return () => {
+            options.onUnsafeAccess?.({
+              escape: "unsafeUnscoped",
+              tableName: getRuleTableName(rule),
+              scopeName: options.scopeName,
+              scopeValue: options.scopeValue,
+            });
+            return raw;
+          };
         }
         if (isUnsafeObjectPrototypeProperty(property)) {
           return undefined;

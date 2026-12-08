@@ -409,6 +409,33 @@ workspaceDb._unsafeUnscopedDb;
 
 Common cases: migrations, admin jobs, test setup, cross-scope maintenance, raw SQL, CTEs/subqueries, `$dynamic`, or query shapes the scoped facade does not model.
 
+### Watching the escapes: `onUnsafeAccess`
+
+Both escapes are meant to be rare and reviewed. `onUnsafeAccess` runs each time one is taken, before the raw handle is returned, so you can see where that happens at runtime:
+
+```ts
+const workspaceDb = createScopedDb(db, {
+  scopeName: "workspace",
+  scopeValue: workspaceId,
+  rules,
+  onUnsafeAccess: (access) => {
+    // { escape: "unscopedDb", scopeName, scopeValue }
+    // { escape: "unsafeUnscoped", tableName, scopeName, scopeValue }
+    logger.warn("unscoped database access", { ...access, stack: new Error().stack });
+  },
+});
+```
+
+Throw from the hook to refuse the escape. A wrapper built for request handlers can forbid raw access outright, while the wrapper used by migrations and admin jobs leaves the hook off:
+
+```ts
+onUnsafeAccess: ({ escape }) => {
+  throw new Error(`${escape} is not available in request handlers`);
+},
+```
+
+The hook is synchronous and applies to transaction wrappers too. The root escape is a property, so the hook fires on every read of it, including an object spread of the scoped DB. It observes the two escapes the wrapper owns; it cannot see raw SQL or code that holds the raw `db` some other way.
+
 ## Security model
 
 `drizzle-scoped-db` protects supported Drizzle query-builder calls that go through the scoped wrapper. It is not a complete database isolation system and cannot protect code that bypasses the scoped capability.
@@ -417,7 +444,7 @@ The wrapper scopes supported selects, joins, mutations, root relational queries,
 
 Not protected:
 
-- raw SQL, `_unsafeUnscopedDb`, or helpers that close over the raw DB
+- raw SQL, `_unsafeUnscopedDb`, or helpers that close over the raw DB ([`onUnsafeAccess`](#watching-the-escapes-onunsafeaccess) can log or refuse the two escapes the wrapper owns)
 - query builder methods reached after `.$unsafeUnscoped()` or through `_unsafeUnscopedDb`
 - tables or joined tables without rules
 - nested relational `with` rows on the RQBv2 object-filter API (Drizzle 1.0), which still fail closed; on the callback/SQL API (Drizzle 0.45) nested `with` includes are scoped automatically
@@ -482,6 +509,7 @@ Advanced wrapper customization is available when you need it:
   toJSON?: (scopeValue: TScope, scopeName: string) => unknown;
   extensions?: (scopeValue: TScope, scopeName: string) => Record<string, unknown>;
   errors?: ScopedDbErrors<TScope>;
+  onUnsafeAccess?: (access: UnsafeAccess<TScope>) => void; // see "Watching the escapes"
 }
 ```
 

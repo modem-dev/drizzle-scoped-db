@@ -168,7 +168,14 @@ function createScopedDbInternal<
 
   Object.defineProperty(scoped, options.unscopedDbPropertyName, {
     enumerable: true,
-    get: () => db,
+    get: () => {
+      options.onUnsafeAccess?.({
+        escape: "unscopedDb",
+        scopeName: options.scopeName,
+        scopeValue: options.scopeValue,
+      });
+      return db;
+    },
   });
 
   if (options.scopeValueProperty) {
