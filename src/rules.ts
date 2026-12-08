@@ -107,6 +107,7 @@ function createSingleColumnRule<TScope, TTable extends ScopedTable>(
         }
       : undefined,
     hasScopeInWhere: (condition) => containsColumnFilter(condition, columnName, table),
+    scopeColumns: { "": column },
     relational: createColumnRelationalSupport(table, column, columnName),
   };
 }
@@ -152,6 +153,7 @@ function createCompositeColumnRule<TScope, TTable extends ScopedTable>(
       }),
     hasScopeInWhere: (condition) =>
       entries.every((entry) => containsColumnFilter(condition, entry.columnName, table)),
+    scopeColumns: Object.fromEntries(entries.map((entry) => [entry.key, entry.column])),
     relational: createCompositeRelationalSupport(table, entries),
   };
 }
@@ -168,6 +170,7 @@ function getColumnName(column: Column, context = "scopeByColumn()"): string {
 }
 
 type NormalizedColumnEntry<TScope> = {
+  key: string;
   column: Column;
   columnName: string;
   insertKey: string | undefined;
@@ -184,6 +187,7 @@ function normalizeColumnEntry<TScope>(
   const insertKey = config.insertKey === false ? undefined : (config.insertKey ?? key);
   const updateKey = config.updateKey === false ? undefined : (config.updateKey ?? insertKey);
   return {
+    key,
     column: config.column,
     columnName: config.columnName ?? getColumnName(config.column),
     insertKey,
