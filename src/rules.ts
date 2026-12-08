@@ -107,6 +107,7 @@ function createSingleColumnRule<TScope, TTable extends ScopedTable>(
         }
       : undefined,
     hasScopeInWhere: (condition) => containsColumnFilter(condition, columnName, table),
+    scopeColumns: [column],
     relational: createColumnRelationalSupport(table, column, columnName),
   };
 }
@@ -152,6 +153,7 @@ function createCompositeColumnRule<TScope, TTable extends ScopedTable>(
       }),
     hasScopeInWhere: (condition) =>
       entries.every((entry) => containsColumnFilter(condition, entry.columnName, table)),
+    scopeColumns: entries.map((entry) => entry.column),
     relational: createCompositeRelationalSupport(table, entries),
   };
 }

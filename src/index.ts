@@ -6,6 +6,11 @@ export {
   MissingScopedPredicateError,
   MissingScopedWhereError,
 } from "./errors.js";
+export {
+  findUnscopedForeignKeys,
+  type ForeignKeyTableConfig,
+  type UnscopedForeignKey,
+} from "./foreign-keys.js";
 export { scopeByColumn, scopeByPredicate } from "./rules.js";
 export { createScopedDb } from "./scoped-db.js";
 export type {

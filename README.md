@@ -272,6 +272,42 @@ const tenantScopedRules = Object.values(schema)
 
 With either shape, the wrapper can scope root tables and joined tables with rules. Your schema still owns data consistency, such as preventing a task in one scope from referencing another scope's project.
 
+### Checking foreign keys
+
+A foreign key on `project_id` alone accepts any project, including one in another scope. A composite key that also carries the scope column makes the database reject that row:
+
+```ts
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id").notNull(),
+    projectId: text("project_id").notNull(),
+  },
+  (table) => [
+    // needs a unique constraint on projects (workspace_id, id)
+    foreignKey({
+      columns: [table.workspaceId, table.projectId],
+      foreignColumns: [projects.workspaceId, projects.id],
+    }),
+  ],
+);
+```
+
+`findUnscopedForeignKeys` lists the foreign keys between `scopeByColumn` tables that do not do this. It reads schema metadata only, so it is cheap to run in a test:
+
+```ts
+import { getTableConfig } from "drizzle-orm/pg-core"; // or sqlite-core / mysql-core
+import { findUnscopedForeignKeys } from "@modem-dev/drizzle-scoped-db";
+
+it("keeps foreign keys inside the workspace", () => {
+  expect(findUnscopedForeignKeys(rules, getTableConfig)).toEqual([]);
+  // e.g. [{ table: "tasks", columns: ["project_id"], foreignTable: "projects", foreignColumns: ["id"] }]
+});
+```
+
+A foreign key passes when each scope column of the referenced table is paired with a scope column of the referencing table. The check sees only foreign keys declared in the Drizzle schema; relationships that exist as plain columns are invisible to it. Tables scoped with `scopeByPredicate` declare no scope column and are skipped.
+
 ## Strict mode
 
 Strict mode is enabled by default and intended for most app code. Scoped selects, updates, deletes, and relational queries must include a `where` clause with the declared scope context.
@@ -421,7 +457,7 @@ Not protected:
 - query builder methods reached after `.$unsafeUnscoped()` or through `_unsafeUnscopedDb`
 - tables or joined tables without rules
 - nested relational `with` rows on the RQBv2 object-filter API (Drizzle 1.0), which still fail closed; on the callback/SQL API (Drizzle 0.45) nested `with` includes are scoped automatically
-- invalid cross-scope rows that your database constraints allow
+- invalid cross-scope rows that your database constraints allow; [`findUnscopedForeignKeys`](#checking-foreign-keys) lists the foreign keys that allow them
 - deliberate bypasses of the scoped DB capability
 
 RLS, database permissions, and other database-native controls can be layered with scoped handles when you need enforcement outside the typed application query-builder path.
@@ -540,6 +576,19 @@ type ScopeByPredicateOptions = {
   tableName?: string;
 };
 ```
+
+### `findUnscopedForeignKeys(rules, getTableConfig)`
+
+```ts
+type UnscopedForeignKey = {
+  table: string;
+  columns: string[];
+  foreignTable: string;
+  foreignColumns: string[];
+};
+```
+
+Returns the foreign keys between `scopeByColumn` tables that do not carry the scope column. Pass the `getTableConfig` export of the dialect the tables were defined with. See [Checking foreign keys](#checking-foreign-keys).
 
 ### `assertDrizzleCompatibility(condition, expectedColumnName, expectedTable?)`
 

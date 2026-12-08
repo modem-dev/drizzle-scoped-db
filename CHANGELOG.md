@@ -4,6 +4,10 @@ All notable user-visible changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `findUnscopedForeignKeys(rules, getTableConfig)` lists the foreign keys between `scopeByColumn` tables that do not include the scope column, which are the keys the database would let cross scopes. It reads Drizzle schema metadata for Postgres, SQLite, and MySQL tables, so it can run in a test. Exports the `UnscopedForeignKey` and `ForeignKeyTableConfig` types.
+
 ## [0.17.0] - 2026-09-03
 
 ### Changed
