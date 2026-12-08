@@ -1,5 +1,5 @@
 import type { ScopedTableRule } from "../types.js";
-import type { NormalizedCreateScopedDbOptions } from "./options.js";
+import { getRuleForTable, getTableLabel, type NormalizedCreateScopedDbOptions } from "./options.js";
 import {
   assertNoRelationalWith,
   bindRelationalMethod,
@@ -44,6 +44,7 @@ export function createRelationalWithGuard<TScope, TTableQuery extends Relational
         return wrapWithGuard(
           bindRelationalMethod(target, prop),
           queryName,
+          getQueryRootTable(target),
           options,
           relationalSchema,
         );
@@ -56,10 +57,12 @@ export function createRelationalWithGuard<TScope, TTableQuery extends Relational
 function wrapWithGuard<TScope, TResult>(
   originalMethod: RelationalMethod<unknown, TResult>,
   queryName: string,
+  rootTable: object | undefined,
   options: NormalizedCreateScopedDbOptions<TScope>,
   relationalSchema: RelationalSchemaResolver | undefined,
 ): RelationalMethod<unknown, TResult> {
   return (config) => {
+    assertUnscopedRootAllowed(queryName, rootTable, options, relationalSchema);
     if (!relationalSchema) {
       assertNoRelationalWith(config, queryName);
       return originalMethod(config);
@@ -74,6 +77,45 @@ function wrapWithGuard<TScope, TResult>(
     );
     return originalMethod(scopedConfig);
   };
+}
+
+/**
+ * With `unscopedTables` declared, a relational root without a `queryName` rule must resolve to a
+ * listed table. It fails closed when the table cannot be resolved, and when the table has a rule
+ * that this `db.query` key does not name, since that root would otherwise run unscoped.
+ */
+function assertUnscopedRootAllowed<TScope>(
+  queryName: string,
+  rootTable: object | undefined,
+  options: NormalizedCreateScopedDbOptions<TScope>,
+  relationalSchema: RelationalSchemaResolver | undefined,
+): void {
+  if (!options.unscopedTableIndex) {
+    return;
+  }
+
+  const table = rootTable ?? relationalSchema?.tableForTsName(queryName);
+  if (!table) {
+    throw new Error(
+      `Scoped relational query cannot resolve the table for "db.query.${queryName}", so it cannot be checked against unscopedTables.`,
+    );
+  }
+
+  if (getRuleForTable(table, options)) {
+    throw new Error(
+      `Table "${getTableLabel(table)}" has a scope rule, but none with queryName "${queryName}", so "db.query.${queryName}" cannot be scoped.`,
+    );
+  }
+}
+
+/**
+ * Read the table a Drizzle relational query builder was created for. Both relational APIs keep it
+ * on the builder, and it is the only source on the RQBv2 line, which has no `db._.schema` to
+ * resolve a `db.query` key through.
+ */
+function getQueryRootTable(tableQuery: object): object | undefined {
+  const table = (tableQuery as { table?: unknown }).table;
+  return table && typeof table === "object" ? table : undefined;
 }
 
 function getRelationalAdapter(tableQuery: object): RelationalQueryAdapter {

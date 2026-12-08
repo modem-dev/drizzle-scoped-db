@@ -1,4 +1,5 @@
 import type { CreateScopedDbOptions, ScopedTableRule } from "../types.js";
+import { createMissingRuleError } from "./scope.js";
 
 /** Minimal Drizzle-like surface used internally by the wrapper. */
 export type DrizzleLikeDb = {
@@ -28,7 +29,15 @@ type RuleIndexes<TScope> = {
   rulesByQueryName: Map<string, ScopedTableRule<TScope>>;
 };
 
+/** Lookup for `unscopedTables`: exact table objects, plus schema-qualified names so their aliases match. */
+type UnscopedTableIndex = {
+  tables: WeakSet<object>;
+  aliasKeys: Set<string>;
+};
+
+const TABLE_NAME = Symbol.for("drizzle:Name");
 const ORIGINAL_TABLE_NAME = Symbol.for("drizzle:OriginalName");
+const TABLE_SCHEMA = Symbol.for("drizzle:Schema");
 const IS_ALIAS = Symbol.for("drizzle:IsAlias");
 
 type CachedRuleIndexes = {
@@ -57,7 +66,10 @@ export type NormalizedCreateScopedDbOptions<
     CreateScopedDbOptions<TScope, TExtensions, TUnscopedDbPropertyName, TScopeValuePropertyName>,
     "unscopedDbPropertyName"
   > &
-  RuleIndexes<TScope>;
+  RuleIndexes<TScope> & {
+    /** Present only when `unscopedTables` was declared, which is what turns fail-closed lookup on. */
+    unscopedTableIndex: UnscopedTableIndex | undefined;
+  };
 
 /** Normalize options and precompute rule lookup maps. */
 export function normalizeOptions<
@@ -84,6 +96,9 @@ export function normalizeOptions<
     ...options,
     unscopedDbPropertyName: options.unscopedDbPropertyName ?? "_unsafeUnscopedDb",
     ...ruleIndexes,
+    unscopedTableIndex: options.unscopedTables
+      ? createUnscopedTableIndex(options.unscopedTables, ruleIndexes)
+      : undefined,
   } as NormalizedCreateScopedDbOptions<
     TScope,
     TExtensions,
@@ -123,6 +138,24 @@ function getRuleIndexes<TScope>(rules: ScopedTableRule<TScope>[]): RuleIndexes<T
   return indexes;
 }
 
+/** Index the declared unscoped tables and reject a table that is declared both scoped and unscoped. */
+function createUnscopedTableIndex<TScope>(
+  unscopedTables: readonly object[],
+  ruleIndexes: RuleIndexes<TScope>,
+): UnscopedTableIndex {
+  const index: UnscopedTableIndex = { tables: new WeakSet(), aliasKeys: new Set() };
+  for (const table of unscopedTables) {
+    if (ruleIndexes.rulesByTable.has(table)) {
+      throw new Error(
+        `Table "${getTableLabel(table)}" has a scope rule and is also listed in unscopedTables.`,
+      );
+    }
+    index.tables.add(table);
+    index.aliasKeys.add(getAliasKey(table));
+  }
+  return index;
+}
+
 function rulesMatchSnapshot(
   rules: readonly ScopedTableRule<unknown>[],
   snapshot: readonly ScopedTableRule<unknown>[],
@@ -130,7 +163,10 @@ function rulesMatchSnapshot(
   return rules.length === snapshot.length && rules.every((rule, index) => rule === snapshot[index]);
 }
 
-/** Look up exact table rules and fail closed for aliases of scoped tables. */
+/**
+ * Look up exact table rules and fail closed for aliases of scoped tables. When `unscopedTables` is
+ * declared, also fail closed for a table that has no rule and is not on that list.
+ */
 export function getRuleForTable<TScope>(
   table: object,
   options: NormalizedCreateScopedDbOptions<TScope>,
@@ -151,7 +187,34 @@ export function getRuleForTable<TScope>(
     );
   }
 
+  assertUnscopedTableAllowed(table, options);
   return undefined;
+}
+
+function assertUnscopedTableAllowed<TScope>(
+  table: object,
+  options: NormalizedCreateScopedDbOptions<TScope>,
+): void {
+  const index = options.unscopedTableIndex;
+  if (!index || index.tables.has(table)) {
+    return;
+  }
+  if (isAlias(table) && index.aliasKeys.has(getAliasKey(table))) {
+    return;
+  }
+  throw createMissingRuleError(getTableLabel(table), options);
+}
+
+/** Schema-qualified original table name, shared by a table and its aliases. */
+function getAliasKey(table: object): string {
+  const schema = (table as Record<symbol, unknown>)[TABLE_SCHEMA];
+  return `${typeof schema === "string" ? schema : ""}.${getTableLabel(table)}`;
+}
+
+/** Best-effort table name for errors; non-table objects such as subqueries have none. */
+export function getTableLabel(table: object): string {
+  const name = getOriginalTableName(table) ?? (table as Record<symbol, unknown>)[TABLE_NAME];
+  return typeof name === "string" ? name : "<unknown>";
 }
 
 function getOriginalTableName(table: object): string | undefined {

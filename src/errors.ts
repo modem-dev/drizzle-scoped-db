@@ -34,6 +34,16 @@ export class InvalidScopedUpdateError extends Error {
   }
 }
 
+/** Error thrown when `unscopedTables` is declared and a query reaches a table with no rule and no entry there. */
+export class MissingScopeRuleError extends Error {
+  constructor(scopeName: string, tableName: string) {
+    super(
+      `Table "${tableName}" has no ${scopeName} scope rule and is not listed in unscopedTables.`,
+    );
+    this.name = "MissingScopeRuleError";
+  }
+}
+
 /** Error thrown when a scoped upsert conflict target cannot prove it includes the scope. */
 export class InvalidScopedConflictTargetError extends Error {
   constructor(scopeName: string, tableName: string) {

@@ -7,6 +7,7 @@ import {
   InvalidScopedInsertError,
   MissingScopedPredicateError,
   MissingScopedWhereError,
+  MissingScopeRuleError,
   scopeByColumn,
 } from "../../src/index";
 import {
@@ -17,6 +18,7 @@ import {
   createPgWithRelationalDb,
   pgProjects,
   pgTasks,
+  pgWithNotes,
   pgWithProjects,
   pgWithTasks,
   seedPgProjects,
@@ -602,6 +604,45 @@ describe("Postgres/PGlite integration", () => {
     },
   );
 
+  it.skipIf(!supportsRqbV2RelationalQuery)(
+    "checks RQBv2 relational roots against unscopedTables",
+    async () => {
+      const db = await createPgRqbV2RelationalDb();
+      try {
+        await seedPgProjects(db);
+        await seedPgTasks(db);
+        const rules = [
+          scopeByColumn(pgProjects, pgProjects.workspaceId, { queryName: "projectsTbl" }),
+        ];
+
+        const listedDb = createScopedDb(db, {
+          scopeName: "workspace",
+          scopeValue: "workspace-1",
+          strict: false,
+          rules,
+          unscopedTables: [pgTasks],
+        });
+        // tasksTbl has no rule but is listed, so the root runs unscoped.
+        expect(await listedDb.query.tasksTbl.findMany()).toHaveLength(4);
+        expect(await listedDb.query.projectsTbl.findMany()).toEqual([
+          expect.objectContaining({ id: "project-1" }),
+        ]);
+
+        const closedDb = createScopedDb(db, {
+          scopeName: "workspace",
+          scopeValue: "workspace-1",
+          strict: false,
+          rules,
+          unscopedTables: [],
+        });
+        expect(() => closedDb.query.tasksTbl.findMany()).toThrow(MissingScopeRuleError);
+        expect(await closedDb.query.projectsTbl.findMany()).toHaveLength(1);
+      } finally {
+        await closePgIntegrationDb(db);
+      }
+    },
+  );
+
   it("validates scoped inserts before executing real Postgres writes", async () => {
     const db = await createPgIntegrationDb();
     try {
@@ -878,6 +919,99 @@ describe("Postgres/PGlite integration", () => {
       await closePgIntegrationDb(db);
     }
   });
+
+  it("fails closed for tables with no rule when unscopedTables is declared", async () => {
+    const db = await createPgIntegrationDb();
+    try {
+      await seedPgProjects(db);
+      await seedPgTasks(db);
+      const rules = [scopeByColumn(pgProjects, pgProjects.workspaceId)];
+      const failClosedDb = createScopedDb(db, {
+        scopeName: "workspace",
+        scopeValue: "workspace-1",
+        strict: false,
+        rules,
+        unscopedTables: [],
+      });
+      const listedDb = createScopedDb(db, {
+        scopeName: "workspace",
+        scopeValue: "workspace-1",
+        strict: false,
+        rules,
+        unscopedTables: [pgTasks],
+      });
+
+      expect(() => failClosedDb.select().from(pgTasks)).toThrow(MissingScopeRuleError);
+      expect(() => failClosedDb.delete(pgTasks)).toThrow(MissingScopeRuleError);
+      expect(() =>
+        failClosedDb
+          .select()
+          .from(pgProjects)
+          .leftJoin(pgTasks, eq(pgTasks.projectId, pgProjects.id)),
+      ).toThrow(MissingScopeRuleError);
+
+      // A listed table still passes through unscoped, and ruled tables are still scoped.
+      const tasks = await listedDb.select({ id: pgTasks.id }).from(pgTasks);
+      expect(tasks.length).toBeGreaterThan(1);
+      const aliasedTasks = pgAlias(pgTasks, "listed_tasks");
+      const aliasedRows = await listedDb.select({ id: aliasedTasks.id }).from(aliasedTasks);
+      expect(aliasedRows).toHaveLength(tasks.length);
+      const projects = await listedDb.select({ id: pgProjects.id }).from(pgProjects);
+      expect(projects).toEqual([{ id: "project-1" }]);
+
+      // Nothing was deleted by the rejected call.
+      const remaining = await db.select({ id: pgTasks.id }).from(pgTasks);
+      expect(remaining).toHaveLength(tasks.length);
+    } finally {
+      await closePgIntegrationDb(db);
+    }
+  });
+
+  it.skipIf(!supportsRqbV1Relations)(
+    "checks relational roots and nested includes against unscopedTables",
+    async () => {
+      const db = await createPgWithRelationalDb();
+      try {
+        await seedPgWithRelations(db);
+        const rules = [
+          scopeByColumn(pgWithProjects, pgWithProjects.workspaceId, { queryName: "projectsTbl" }),
+          scopeByColumn(pgWithTasks, pgWithTasks.workspaceId, { queryName: "tasksTbl" }),
+        ];
+        const failClosedDb = createScopedDb(db, {
+          scopeName: "workspace",
+          scopeValue: "workspace-1",
+          strict: false,
+          rules,
+          unscopedTables: [],
+        });
+        const listedDb = createScopedDb(db, {
+          scopeName: "workspace",
+          scopeValue: "workspace-1",
+          strict: false,
+          rules,
+          unscopedTables: [pgWithNotes],
+        });
+
+        expect(() => failClosedDb.query.notesTbl.findMany()).toThrow(MissingScopeRuleError);
+        expect(() => failClosedDb.query.tasksTbl.findMany({ with: { notes: true } })).toThrow(
+          MissingScopeRuleError,
+        );
+
+        const notes = await listedDb.query.notesTbl.findMany({ with: { task: true } });
+        // The listed root is unscoped, but its include of a ruled table is still scoped.
+        expect(notes.map((note) => [note.id, (note.task as { id: string } | null)?.id])).toEqual(
+          expect.arrayContaining([
+            ["note-1", "task-1"],
+            ["note-3", undefined],
+          ]),
+        );
+        const tasks = await listedDb.query.tasksTbl.findMany({ with: { notes: true } });
+        expect(tasks.map((task) => task.id)).toEqual(["task-1"]);
+      } finally {
+        await closePgIntegrationDb(db);
+      }
+    },
+  );
 
   it("wraps real Postgres transactions with the same scope", async () => {
     const db = await createPgIntegrationDb();

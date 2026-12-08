@@ -10,6 +10,8 @@ export type RelationalRelations = Record<string, RelationalRelation>;
 export interface RelationalSchemaResolver {
   relationsForTsName(tsName: string): RelationalRelations | undefined;
   relationsForTable(table: object): RelationalRelations | undefined;
+  /** Table object behind a `db.query` key, when it can be recovered from the relational config. */
+  tableForTsName(tsName: string): object | undefined;
 }
 
 // The relational config object is stable per db instance, so resolvers are cached by its identity to
@@ -37,6 +39,7 @@ export function createRelationalSchemaResolver(db: unknown): RelationalSchemaRes
 
   const byTsName = new Map<string, RelationalRelations>();
   const byTable = new Map<object, RelationalRelations>();
+  const tableByTsName = new Map<string, object>();
 
   for (const [tsName, config] of Object.entries(schema)) {
     const relations = extractRelations(config);
@@ -44,12 +47,14 @@ export function createRelationalSchemaResolver(db: unknown): RelationalSchemaRes
     const table = extractTable(config);
     if (table) {
       byTable.set(table, relations);
+      tableByTsName.set(tsName, table);
     }
   }
 
   const resolver: RelationalSchemaResolver = {
     relationsForTsName: (tsName) => byTsName.get(tsName),
     relationsForTable: (table) => byTable.get(table),
+    tableForTsName: (tsName) => tableByTsName.get(tsName),
   };
   resolverCache.set(schema, resolver);
   return resolver;

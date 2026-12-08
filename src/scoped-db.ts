@@ -84,7 +84,7 @@ function createScopedDbInternal<
           const rule = options.rulesByQueryName.get(prop);
           if (!rule) {
             const unscopedWrapped =
-              options.rulesByQueryName.size > 0
+              options.rulesByQueryName.size > 0 || options.unscopedTableIndex
                 ? createRelationalWithGuard(relationalTableQuery, prop, options, relationalSchema)
                 : tableQuery;
             wrappedTableQueryCache.set(prop, unscopedWrapped);

@@ -321,6 +321,31 @@ await workspaceDb.select().from(projects).where(eq(projects.id, projectId));
 // Executes with: and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId))
 ```
 
+## Failing closed on tables without rules
+
+By default a table without a rule passes through unscoped. That keeps adoption incremental, but it also means a table nobody wrote a rule for is silently unprotected: a child table with no scope column of its own, or a table added after the rules were written.
+
+Declare `unscopedTables` to turn that around. Once the list is present, a query that reaches a table with neither a rule nor an entry on the list throws `MissingScopeRuleError`:
+
+```ts
+const workspaceDb = createScopedDb(db, {
+  scopeName: "workspace",
+  scopeValue: workspaceId,
+  rules: [scopeByColumn(projects, projects.workspaceId)],
+  unscopedTables: [plans, users], // intentionally global
+});
+
+await workspaceDb.select().from(plans); // allowed: listed
+await workspaceDb.select().from(comments); // throws MissingScopeRuleError
+await workspaceDb.insert(comments).values({ taskId, body }); // throws MissingScopeRuleError
+```
+
+The check covers select roots, joined tables, inserts, updates, deletes, `db.query.<name>` roots, and nested `with` includes. Pass `unscopedTables: []` when every table should have a rule. Aliases of listed tables are allowed. A table cannot be both ruled and listed.
+
+For `db.query.<name>`, the wrapper reads the table from Drizzle's relational query builder, on both the callback/SQL API and the RQBv2 object-filter API, and fails closed when it cannot. It also throws when the table has a rule that does not declare that `queryName`, because that root would otherwise run unscoped.
+
+A table that fails this check needs a decision: give it a rule, list it as unscoped, or reach it through `_unsafeUnscopedDb` where the bypass is visible in review.
+
 ## Custom scope rules
 
 Use `scopeByColumn` with an object map for composite column scopes. It derives the injected predicate, insert/update validation, strict SQL validation, and RQBv2 object-filter support from one declaration.
@@ -419,7 +444,7 @@ Not protected:
 
 - raw SQL, `_unsafeUnscopedDb`, or helpers that close over the raw DB
 - query builder methods reached after `.$unsafeUnscoped()` or through `_unsafeUnscopedDb`
-- tables or joined tables without rules
+- tables or joined tables without rules, unless [`unscopedTables`](#failing-closed-on-tables-without-rules) is declared
 - nested relational `with` rows on the RQBv2 object-filter API (Drizzle 1.0), which still fail closed; on the callback/SQL API (Drizzle 0.45) nested `with` includes are scoped automatically
 - invalid cross-scope rows that your database constraints allow
 - deliberate bypasses of the scoped DB capability
@@ -454,7 +479,7 @@ Currently wrapped:
 - `query.<queryName>.findMany(...)`
 - `transaction(...)`, with a scoped transaction DB passed to the callback
 
-Tables without rules are not scoped: inserts, updates, and deletes return the underlying Drizzle builders, while selects still use the narrow facade but inject no predicate for an unruled root table. Unwrapped APIs are intentionally absent; use `_unsafeUnscopedDb` for raw Drizzle access.
+Tables without rules are not scoped: inserts, updates, and deletes return the underlying Drizzle builders, while selects still use the narrow facade but inject no predicate for an unruled root table. Declare [`unscopedTables`](#failing-closed-on-tables-without-rules) to make unlisted tables without rules throw instead. Unwrapped APIs are intentionally absent; use `_unsafeUnscopedDb` for raw Drizzle access.
 
 ## API
 
@@ -466,6 +491,7 @@ type CreateScopedDbOptions<TScope> = {
   scopeValue: TScope;
   rules: ScopeRule<TScope>[];
   strict?: boolean; // defaults to true
+  unscopedTables?: readonly Table[]; // declaring it fails closed on every other unruled table
 };
 ```
 
@@ -565,6 +591,7 @@ If a Drizzle upgrade changes the internal SQL chunk shape, this fails fast inste
 - `InvalidScopedInsertError`
 - `InvalidScopedUpdateError`
 - `InvalidScopedConflictTargetError`
+- `MissingScopeRuleError`
 
 You can replace these with custom error factories through the advanced `createScopedDb({ errors })` option.
 

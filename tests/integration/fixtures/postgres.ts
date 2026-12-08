@@ -78,12 +78,20 @@ export type PgRelationalDb = PgIntegrationDb & {
   };
 };
 
+/** RQBv2 schema with a second table, so one root can carry a rule and the other cannot. */
+export const pgRqbV2Schema = { projectsTbl: pgProjects, tasksTbl: pgTasks };
+
 export type PgRqbV2RelationalDb = PgIntegrationDb & {
   query: {
     projectsTbl: {
       findMany(config?: {
         where?: Record<string, unknown>;
       }): Promise<Array<typeof pgProjects.$inferSelect>>;
+    };
+    tasksTbl: {
+      findMany(config?: {
+        where?: Record<string, unknown>;
+      }): Promise<Array<typeof pgTasks.$inferSelect>>;
     };
   };
 };
@@ -107,7 +115,7 @@ export async function createPgRelationalDb(): Promise<PgRelationalDb> {
 export async function createPgRqbV2RelationalDb(): Promise<PgRqbV2RelationalDb> {
   const relationsModule = (await import("drizzle-orm/relations")) as Record<string, unknown>;
   const defineRelations = relationsModule.defineRelations as
-    | ((schema: typeof pgRelationalSchema, relations: () => Record<string, never>) => unknown)
+    | ((schema: typeof pgRqbV2Schema, relations: () => Record<string, never>) => unknown)
     | undefined;
   if (!defineRelations) {
     throw new Error("Drizzle RQBv2 defineRelations is not available.");
@@ -118,7 +126,7 @@ export async function createPgRqbV2RelationalDb(): Promise<PgRqbV2RelationalDb> 
     client: PGlite;
     relations: unknown;
   }) => PgIntegrationDb;
-  const db = makeDb({ client, relations: defineRelations(pgRelationalSchema, () => ({})) });
+  const db = makeDb({ client, relations: defineRelations(pgRqbV2Schema, () => ({})) });
 
   await createPgIntegrationSchema(db);
 

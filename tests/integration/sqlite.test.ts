@@ -5,6 +5,7 @@ import {
   createScopedDb,
   InvalidScopedInsertError,
   MissingScopedPredicateError,
+  MissingScopeRuleError,
   scopeByColumn,
 } from "../../src/index";
 import {
@@ -13,6 +14,7 @@ import {
   seedSqliteProjects,
   seedSqliteTasks,
   seedSqliteUntaskedProject,
+  sqliteNotes,
   sqliteProjects,
   sqliteTasks,
   type SqliteIntegrationDb,
@@ -661,6 +663,31 @@ describe("SQLite/sql.js integration", () => {
         .from(sqliteProjects)
         .where(eq(sqliteProjects.id, "project-5"));
       expect(invalidInsertRollbackRows).toEqual([]);
+    } finally {
+      closeSqliteIntegrationDb(harness);
+    }
+  });
+  it("fails closed for tables with no rule when unscopedTables is declared", async () => {
+    const harness = await createSqliteIntegrationDb();
+    try {
+      await seedSqliteProjects(harness.db);
+      await harness.db.insert(sqliteNotes).values({ id: "note-1", taskId: "task-1", body: "Note" });
+      const scopedDb = createScopedDb(harness.db, {
+        scopeName: "workspace",
+        scopeValue: "workspace-1",
+        strict: false,
+        rules: [scopeByColumn(sqliteProjects, sqliteProjects.workspaceId)],
+        unscopedTables: [sqliteNotes],
+      });
+
+      expect(() => scopedDb.select().from(sqliteTasks)).toThrow(MissingScopeRuleError);
+      expect(() => scopedDb.insert(sqliteTasks)).toThrow(MissingScopeRuleError);
+      expect(() => scopedDb.update(sqliteTasks)).toThrow(MissingScopeRuleError);
+
+      const notes = await scopedDb.select({ id: sqliteNotes.id }).from(sqliteNotes);
+      expect(notes).toEqual([{ id: "note-1" }]);
+      const projects = await scopedDb.select({ id: sqliteProjects.id }).from(sqliteProjects);
+      expect(projects).toEqual([{ id: "project-1" }]);
     } finally {
       closeSqliteIntegrationDb(harness);
     }
