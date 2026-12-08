@@ -16,6 +16,7 @@ import {
   createInvalidInsertError,
   createInvalidUpdateError,
   getRuleTableName,
+  resolveScopePredicate,
   scopeCondition,
 } from "./scope.js";
 
@@ -82,7 +83,7 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
         if (property === "onConflictDoUpdate" && typeof value === "function") {
           return (config: unknown) => {
             const configRecord = assertScopedConflictUpdateAllowed(config, rule, options);
-            const scopeGuard = rule.where(options.scopeValue);
+            const scopeGuard = resolveScopePredicate(rule, options);
             if (!scopeGuard) {
               throw createInvalidConflictTargetError(getRuleTableName(rule), options);
             }

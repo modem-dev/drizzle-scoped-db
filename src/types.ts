@@ -61,8 +61,12 @@ export type ScopedTableRule<
   queryName?: string;
   /** Human-readable table name used in errors. Defaults to Drizzle's SQL table name. */
   tableName?: string;
-  /** Predicate that is always injected into scoped select/update/delete/find queries. */
-  where: (scopeValue: TScope) => SQL | undefined;
+  /**
+   * Predicate that is always injected into scoped select/update/delete/find queries. The scoped
+   * wrapper also passes `scopeOf`, which rules scoped through another table use to read that
+   * table's predicate.
+   */
+  where: (scopeValue: TScope, scopeOf?: ScopePredicateResolver) => SQL | undefined;
   /** Optional insert row validator. Return true only when the row belongs to scopeValue. */
   validateInsert?: (row: TInsert, scopeValue: TScope) => boolean;
   /** Optional update payload validator. Return true only when the updated fields are valid for scopeValue. */
@@ -86,6 +90,9 @@ export type ScopedTableRule<
   };
 };
 
+/** Resolves the current scope predicate of another scoped table. */
+export type ScopePredicateResolver = (table: ScopedTable) => SQL;
+
 /** Normalized scoped reference carried by a rule. */
 export type ScopedReference = {
   /** Insert row / update payload property that holds the reference value. */
@@ -96,7 +103,7 @@ export type ScopedReference = {
   target: Column;
 };
 
-/** One scoped reference declared on `scopeByColumn(...)`. */
+/** One scoped reference declared on `scopeByColumn(...)`, or one parent link passed to `scopeByParent(...)`. */
 export type ScopeReferenceEntry = {
   /** Column on this table that holds the reference, for example `tasks.projectId`. */
   column: Column;
@@ -129,6 +136,13 @@ export type ScopeByColumnEntry<TScope> =
       /** Custom equality function for insert/update validation. Defaults to Object.is. */
       equals?: (rowValue: unknown, scopeValue: unknown) => boolean;
     };
+
+export type ScopeByParentOptions = {
+  /** Optional db.query property name for relational query API support. */
+  queryName?: string;
+  /** Human-readable table name used in errors. */
+  tableName?: string;
+};
 
 export type ScopeByColumnMapOptions = {
   /** Optional db.query property name for relational query API support. */

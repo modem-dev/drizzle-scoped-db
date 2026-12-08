@@ -7,7 +7,7 @@ export {
   MissingScopedPredicateError,
   MissingScopedWhereError,
 } from "./errors.js";
-export { scopeByColumn, scopeByPredicate } from "./rules.js";
+export { scopeByColumn, scopeByParent, scopeByPredicate } from "./rules.js";
 export { createScopedDb } from "./scoped-db.js";
 export type {
   CreateScopedDbOptions,
@@ -29,7 +29,9 @@ export type {
   ScopeByColumnEntry,
   ScopeByColumnMapOptions,
   ScopeByColumnOptions,
+  ScopeByParentOptions,
   ScopeByPredicateEntry,
   ScopeByPredicateOptions,
+  ScopePredicateResolver,
   ScopeReferenceEntry,
 } from "./types.js";

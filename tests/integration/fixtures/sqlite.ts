@@ -123,6 +123,14 @@ export async function seedSqliteTasks(db: SqliteIntegrationDb): Promise<void> {
   ]);
 }
 
+/** note-1 hangs off the in-scope task-1; note-2 hangs off a task in workspace-2. */
+export async function seedSqliteNotes(db: SqliteIntegrationDb): Promise<void> {
+  await db.insert(sqliteNotes).values([
+    { id: "note-1", taskId: "task-1", body: "In-scope note" },
+    { id: "note-2", taskId: "task-3", body: "Other workspace note" },
+  ]);
+}
+
 export function closeSqliteIntegrationDb({ client }: SqliteIntegrationHarness): void {
   client.close();
 }

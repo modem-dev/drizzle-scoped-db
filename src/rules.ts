@@ -1,6 +1,6 @@
-import { and, type Column, eq, getTableColumns, type SQL } from "drizzle-orm";
+import { and, type Column, eq, getTableColumns, type SQL, sql } from "drizzle-orm";
 
-import { containsColumnFilter } from "./drizzle-compat.js";
+import { containsColumnFilter, getColumnTable } from "./drizzle-compat.js";
 import { createRqbV2ColumnObjectFilter } from "./internal/relational/rqb-v2-object-filter.js";
 import { createColumnRelationalSupport } from "./internal/relational/rule-support.js";
 import type {
@@ -8,12 +8,14 @@ import type {
   RelationalObjectFilter,
   ScopeByColumnEntry,
   ScopeByColumnMapOptions,
+  ScopeByParentOptions,
   ScopeByPredicateEntry,
   ScopeByPredicateOptions,
   ScopedReference,
   ScopedTable,
   ScopedTableRule,
   ScopeByColumnOptions,
+  ScopePredicateResolver,
   ScopeReferenceEntry,
   ScopeRule,
 } from "./types.js";
@@ -66,6 +68,64 @@ export function scopeByPredicate<TScope, TTable extends ScopedTable = ScopedTabl
       predicates.flatMap((entry) => entry.strictColumns),
     ),
   };
+}
+
+/**
+ * Create a scoping rule for a table that has no scope column of its own and belongs to the scope
+ * through one or more parent tables, such as comments on a task or a join table between two scoped
+ * tables. Reads, updates and deletes are limited to rows whose parent is inside the scope; inserts
+ * and updates verify the parent key the same way as a declared reference.
+ */
+export function scopeByParent<TScope, TTable extends ScopedTable = ScopedTable>(
+  table: TTable,
+  parent: ScopeReferenceEntry | readonly ScopeReferenceEntry[],
+  options: ScopeByParentOptions = {},
+): ScopeRule<TScope, TTable> {
+  const entries: readonly ScopeReferenceEntry[] = Array.isArray(parent) ? parent : [parent];
+  const references = normalizeReferences(table, entries, "scopeByParent()");
+  if (!references) {
+    throw new Error("scopeByParent() requires at least one parent.");
+  }
+  if (entries.some((entry) => getColumnTable(entry.to) === table)) {
+    throw new Error("scopeByParent() cannot scope a table through itself.");
+  }
+
+  return {
+    table,
+    queryName: options.queryName,
+    tableName: options.tableName,
+    where: (_scopeValue, scopeOf) => {
+      if (!scopeOf) {
+        throw new Error(
+          "A scopeByParent() rule can only be resolved by the scoped wrapper it is registered on.",
+        );
+      }
+      return and(...entries.map((entry) => inScopedParent(entry.column, entry.to, scopeOf)));
+    },
+    validateInsert: (row) =>
+      references.every((reference) => (row as Record<string, unknown>)[reference.key] != null),
+    validateUpdate: (payload) =>
+      references.every(
+        (reference) =>
+          !(reference.key in (payload as Record<string, unknown>)) ||
+          (payload as Record<string, unknown>)[reference.key] != null,
+      ),
+    // A child table has no scope column a caller could filter on, so strict mode can only require a
+    // `where`; the injected parent predicate is the guard.
+    hasScopeInWhere: () => true,
+    references,
+  };
+}
+
+/**
+ * Build `column in (select parentKey from parent where <parent scope>)`. The subquery is handed to
+ * Drizzle as an opaque wrapper: the relational query API re-aliases every column it finds in a
+ * `where` to the table being queried, which would corrupt the parent's columns.
+ */
+function inScopedParent(column: Column, parentKey: Column, scopeOf: ScopePredicateResolver): SQL {
+  const parentTable = getColumnTable(parentKey);
+  const scopedParentKeys = sql`select ${parentKey} from ${parentTable} where ${scopeOf(parentTable)}`;
+  return sql`${column} in ${{ getSQL: () => scopedParentKeys }}`;
 }
 
 /** Create a custom scoping rule for internal predicates that need fully custom behavior. */
@@ -211,13 +271,14 @@ function normalizeColumnEntry<TScope>(
 function normalizeReferences(
   table: ScopedTable,
   references: readonly ScopeReferenceEntry[] | undefined,
+  context = "scopeByColumn() references",
 ): readonly ScopedReference[] | undefined {
   if (!references || references.length === 0) {
     return undefined;
   }
 
   return references.map((entry) => {
-    const columnName = getColumnName(entry.column, "scopeByColumn() references");
+    const columnName = getColumnName(entry.column, context);
     const key = entry.key ?? inferColumnKey(table, entry.column, columnName);
     if (!key) {
       throw new Error(

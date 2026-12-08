@@ -23,6 +23,15 @@ export const pgTasks = pgTable("integration_tasks", {
   title: text("title").notNull(),
 });
 
+// A child table with no workspace column: it belongs to a workspace only through its task (and,
+// optionally, a project).
+export const pgNotes = pgTable("integration_notes", {
+  id: text("id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  projectId: text("project_id"),
+  body: text("body").notNull(),
+});
+
 export type PgIntegrationDb = PgliteDatabase<Record<string, never>> & { $client: PGlite };
 
 const PROJECTS_DDL = `
@@ -41,6 +50,15 @@ const TASKS_DDL = `
       project_id text not null,
       workspace_id text not null,
       title text not null
+    );
+  `;
+
+const NOTES_DDL = `
+    create table integration_notes (
+      id text primary key,
+      task_id text not null,
+      project_id text,
+      body text not null
     );
   `;
 
@@ -128,6 +146,7 @@ export async function createPgRqbV2RelationalDb(): Promise<PgRqbV2RelationalDb> 
 async function createPgIntegrationSchema(db: Pick<PgIntegrationDb, "execute">): Promise<void> {
   await db.execute(sql.raw(PROJECTS_DDL));
   await db.execute(sql.raw(TASKS_DDL));
+  await db.execute(sql.raw(NOTES_DDL));
 }
 
 // A relational schema with real Drizzle `relations()` so nested `with` includes can be scoped:
@@ -344,6 +363,16 @@ export async function seedPgTasks(db: Pick<PgIntegrationDb, "insert">): Promise<
       workspaceId: "workspace-2",
       title: "Only out-of-scope task",
     },
+  ]);
+}
+
+/** note-1 hangs off the in-scope task-1; note-2 and note-3 hang off tasks in workspace-2. */
+export async function seedPgNotes(db: Pick<PgIntegrationDb, "insert">): Promise<void> {
+  await db.insert(pgNotes).values([
+    { id: "note-1", taskId: "task-1", projectId: "project-1", body: "In-scope note" },
+    { id: "note-2", taskId: "task-3", projectId: "project-2", body: "Other workspace note" },
+    // task-2 sits in workspace-2 but points at workspace-1's project-1.
+    { id: "note-3", taskId: "task-2", projectId: "project-1", body: "Mismatched task note" },
   ]);
 }
 
