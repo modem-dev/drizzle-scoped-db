@@ -76,6 +76,7 @@ describe("scopeRelationalWith", () => {
   const passthroughResolver = {
     relationsForTsName: () => undefined,
     relationsForTable: () => undefined,
+    tableForTsName: () => undefined,
   };
 
   it("returns the config unchanged when there is no `with`", () => {
@@ -102,6 +103,7 @@ describe("scopeRelationalWith", () => {
       relationsForTsName: () => undefined,
       relationsForTable: (table: object) =>
         table === midTable ? { deeper: { referencedTable: leafTable } } : undefined,
+      tableForTsName: () => undefined,
     };
 
     const scoped = scopeRelationalWith(
@@ -192,6 +194,7 @@ describe("scopeRelationalWith", () => {
       relationsForTsName: () => undefined,
       relationsForTable: (table) =>
         table === scopedTasks ? { deeper: { referencedTable: leaf } } : undefined,
+      tableForTsName: () => undefined,
     };
 
     const scoped = scopeRelationalWith(
@@ -258,6 +261,7 @@ describe("RQBv1 relational adapter with-scoping", () => {
       relationsForTsName: (tsName) =>
         tsName === "notesTbl" ? { task: { referencedTable: scopedTasks } } : undefined,
       relationsForTable: () => undefined,
+      tableForTsName: () => undefined,
     };
     const query = fakeRqbV1Query();
     const guarded = createRelationalWithGuard(query, "notesTbl", scopedOptions, guardResolver);

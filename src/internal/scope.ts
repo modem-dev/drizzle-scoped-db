@@ -6,6 +6,7 @@ import {
   InvalidScopedUpdateError,
   MissingScopedPredicateError,
   MissingScopedWhereError,
+  MissingScopeRuleError,
 } from "../errors.js";
 import type { ScopedTableRule } from "../types.js";
 import type { NormalizedCreateScopedDbOptions } from "./options.js";
@@ -136,5 +137,16 @@ export function createInvalidConflictTargetError<TScope>(
   return (
     options.errors?.invalidConflictTarget?.(tableName, options.scopeName, options.scopeValue) ??
     new InvalidScopedConflictTargetError(options.scopeName, tableName)
+  );
+}
+
+/** Create the configured missing-rule error. */
+export function createMissingRuleError<TScope>(
+  tableName: string,
+  options: NormalizedCreateScopedDbOptions<TScope>,
+): Error {
+  return (
+    options.errors?.missingRule?.(tableName, options.scopeName, options.scopeValue) ??
+    new MissingScopeRuleError(options.scopeName, tableName)
   );
 }

@@ -154,6 +154,7 @@ export type ScopedDbErrors<TScope> = {
     scopeValue: TScope,
   ) => Error;
   invalidConflictTarget?: (tableName: string, scopeName: string, scopeValue: TScope) => Error;
+  missingRule?: (tableName: string, scopeName: string, scopeValue: TScope) => Error;
 };
 
 /** Options for creating a scoped Drizzle wrapper. */
@@ -167,8 +168,17 @@ export type CreateScopedDbOptions<
   scopeName: string;
   /** The current scope value that will be injected into protected queries. */
   scopeValue: TScope;
-  /** Table-specific scoping rules. Tables without rules pass through unchanged. */
+  /**
+   * Table-specific scoping rules. Tables without rules pass through unchanged unless
+   * `unscopedTables` is declared.
+   */
   rules: ScopeRule<TScope>[];
+  /**
+   * Tables that are intentionally not scoped, such as global lookup tables. Declaring this list (even
+   * as `[]`) makes the wrapper fail closed: a query that reaches a table with neither a rule nor an
+   * entry here throws `MissingScopeRuleError` instead of passing through unscoped.
+   */
+  unscopedTables?: readonly ScopedTable[];
   /**
    * Strict mode requires callers to provide `.where(...)` and include the declared scope predicate.
    * Defaults to `true`; pass `false` to allow implicit scope-only queries.

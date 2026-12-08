@@ -5,6 +5,7 @@ export {
   InvalidScopedUpdateError,
   MissingScopedPredicateError,
   MissingScopedWhereError,
+  MissingScopeRuleError,
 } from "./errors.js";
 export { scopeByColumn, scopeByPredicate } from "./rules.js";
 export { createScopedDb } from "./scoped-db.js";

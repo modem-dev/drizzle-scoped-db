@@ -4,6 +4,11 @@ All notable user-visible changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `unscopedTables` option for `createScopedDb`. Declaring it makes the wrapper fail closed: a select root, join, insert, update, delete, `db.query.<name>` root, or nested `with` include that reaches a table with neither a rule nor an entry on the list throws the new `MissingScopeRuleError`. Without the option, tables without rules pass through as before.
+- `errors.missingRule` factory for customizing that error.
+
 ## [0.17.0] - 2026-09-03
 
 ### Changed
