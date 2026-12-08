@@ -123,6 +123,69 @@ describe("findUnscopedForeignKeys", () => {
     ]);
   });
 
+  it("does not accept composite scope columns paired with the wrong component", () => {
+    const regionalProjects = pgTable("regional_projects", {
+      id: pgText("id").primaryKey(),
+      workspaceId: pgText("workspace_id").notNull(),
+      regionId: pgText("region_id").notNull(),
+    });
+    const regionalTasks = pgTable(
+      "regional_tasks",
+      {
+        id: pgText("id").primaryKey(),
+        workspaceId: pgText("workspace_id").notNull(),
+        regionId: pgText("region_id").notNull(),
+        projectId: pgText("project_id").notNull(),
+      },
+      (table) => [
+        // Workspace is matched to region and region to workspace: a task in (A, B) may point at a
+        // project in (B, A).
+        pgForeignKey({
+          name: "swapped",
+          columns: [table.workspaceId, table.regionId, table.projectId],
+          foreignColumns: [
+            regionalProjects.regionId,
+            regionalProjects.workspaceId,
+            regionalProjects.id,
+          ],
+        }),
+        pgForeignKey({
+          name: "aligned",
+          columns: [table.workspaceId, table.regionId, table.projectId],
+          foreignColumns: [
+            regionalProjects.workspaceId,
+            regionalProjects.regionId,
+            regionalProjects.id,
+          ],
+        }),
+      ],
+    );
+
+    const findings = findUnscopedForeignKeys(
+      [
+        scopeByColumn(regionalProjects, {
+          workspaceId: regionalProjects.workspaceId,
+          regionId: regionalProjects.regionId,
+        }),
+        scopeByColumn(regionalTasks, {
+          // Declared in a different order than on projects: components are matched by key.
+          regionId: regionalTasks.regionId,
+          workspaceId: regionalTasks.workspaceId,
+        }),
+      ],
+      getPgTableConfig,
+    );
+
+    expect(findings).toEqual([
+      {
+        table: "regional_tasks",
+        columns: ["workspace_id", "region_id", "project_id"],
+        foreignTable: "regional_projects",
+        foreignColumns: ["region_id", "workspace_id", "id"],
+      },
+    ]);
+  });
+
   it("does not accept a scope column paired with a non-scope column", () => {
     const orders = pgTable("orders", {
       id: pgText("id").primaryKey(),

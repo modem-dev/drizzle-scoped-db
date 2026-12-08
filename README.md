@@ -306,7 +306,7 @@ it("keeps foreign keys inside the workspace", () => {
 });
 ```
 
-A foreign key passes when each scope column of the referenced table is paired with a scope column of the referencing table. The check sees only foreign keys declared in the Drizzle schema; relationships that exist as plain columns are invisible to it. Tables scoped with `scopeByPredicate` declare no scope column and are skipped.
+A foreign key passes when each scope column of the referenced table is paired with the matching scope column of the referencing table; for a composite scope, that means workspace with workspace and region with region. The check sees only foreign keys declared in the Drizzle schema; relationships that exist as plain columns are invisible to it. Tables scoped with `scopeByPredicate` declare no scope column and are skipped.
 
 ## Strict mode
 

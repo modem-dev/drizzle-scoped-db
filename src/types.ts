@@ -72,8 +72,11 @@ export type ScopedTableRule<
    * Required when `strict` mode is enabled; rules without a detector fail strict validation.
    */
   hasScopeInWhere?: (condition: SQL | undefined) => boolean;
-  /** Columns that hold the scope value on this table, when the rule is a column-equality rule. */
-  scopeColumns?: readonly Column[];
+  /**
+   * Columns that hold the scope value on this table, when the rule is a column-equality rule, keyed
+   * by scope component. The single-column form has one entry under the empty key.
+   */
+  scopeColumns?: Readonly<Record<string, Column>>;
   /** Optional support for Drizzle relational query APIs beyond SQL/callback predicates. */
   relational?: {
     /** Drizzle 1.0 RQBv2 object-filter support for relational `db.query.*` wrappers. */

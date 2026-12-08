@@ -25,10 +25,19 @@ export type UnscopedForeignKey = {
   foreignColumns: string[];
 };
 
+/** SQL column name per scope component. */
+type ScopeColumnNames = Map<string, string>;
+
+function scopeColumnNames(scopeColumns: Readonly<Record<string, Column>>): ScopeColumnNames {
+  return new Map(
+    Object.entries(scopeColumns).map(([component, column]) => [component, column.name]),
+  );
+}
+
 /**
  * List the foreign keys between `scopeByColumn` tables that the database would let cross scopes:
- * keys whose column pairs do not include the referenced table's scope columns matched to the
- * referencing table's own. Pass the `getTableConfig` of the dialect the tables were defined with.
+ * keys whose column pairs do not match each scope column of the referenced table to the same scope
+ * component on the referencing table. Pass the `getTableConfig` of the dialect the tables were defined with.
  * Only foreign keys declared in the Drizzle schema are visible, and tables scoped by a predicate
  * are skipped because they declare no scope column to look for.
  */
@@ -38,8 +47,8 @@ export function findUnscopedForeignKeys<TScope>(
 ): UnscopedForeignKey[] {
   // Columns are matched by SQL name: a foreign key's columns always belong to its own two tables,
   // and Postgres hands table-level foreign keys copies of the table's column objects.
-  const scopeColumnsByTable = new Map<object, readonly string[] | undefined>(
-    rules.map((rule) => [rule.table, rule.scopeColumns?.map((column) => column.name)]),
+  const scopeColumnsByTable = new Map<object, ScopeColumnNames | undefined>(
+    rules.map((rule) => [rule.table, rule.scopeColumns && scopeColumnNames(rule.scopeColumns)]),
   );
   const findings: UnscopedForeignKey[] = [];
 
@@ -58,9 +67,11 @@ export function findUnscopedForeignKeys<TScope>(
 
       const columns = reference.columns.map((column) => column.name);
       const foreignColumns = reference.foreignColumns.map((column) => column.name);
-      const carriesScope = foreignScopeColumns.every((foreignScopeColumn) => {
+      // Each scope component of the referenced table must be paired with the same component here.
+      // Pairing it with a different one (workspace with region) would still let scopes cross.
+      const carriesScope = [...foreignScopeColumns].every(([component, foreignScopeColumn]) => {
         const position = foreignColumns.indexOf(foreignScopeColumn);
-        return position !== -1 && scopeColumns.includes(columns[position] as string);
+        return position !== -1 && columns[position] === scopeColumns.get(component);
       });
       if (!carriesScope) {
         findings.push({
