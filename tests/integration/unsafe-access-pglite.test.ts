@@ -29,7 +29,8 @@ const newProject = {
   name: "New",
 };
 
-describe("onUnsafeAccess against the real PGlite driver", () => {
+// PGlite starts cold in each test file, which can take several seconds under coverage on CI.
+describe("onUnsafeAccess against the real PGlite driver", { timeout: 20_000 }, () => {
   it("reports escapes and still lets them run", async () => {
     const db = await createPgIntegrationDb();
     try {
