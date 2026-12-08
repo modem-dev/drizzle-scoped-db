@@ -25,15 +25,17 @@ import {
  * chaining. Safe dialect methods are allowlisted, validated where needed, and rewrapped when they
  * keep chaining; unknown raw builder methods throw instead of reopening unguarded builder state.
  *
- * When the insert carries scoped references, `guard` verifies them before any terminal method runs
- * the statement, and follows the chain through `.returning(...)` and conflict methods.
+ * When the rule declares scoped references, `guards` holds the check that must pass before any
+ * terminal method runs the statement. Drizzle's conflict methods change the insert builder in place,
+ * so every wrapper of one insert shares the holder: a check added by `.onConflictDoUpdate(...)` also
+ * applies when the caller executes an earlier wrapper of the same builder.
  */
 function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult extends object>(
   db: object,
   raw: TResult,
   rule: ScopedTableRule<TScope, TTable>,
   options: NormalizedCreateScopedDbOptions<TScope>,
-  guard: ReferenceGuard | undefined,
+  guards: ReferenceGuardHolder | undefined,
 ): TResult {
   return new Proxy(
     {},
@@ -56,7 +58,7 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
           };
         }
 
-        const guarded = guard && getGuardedTerminal(raw, property, value, guard);
+        const guarded = guards && getGuardedTerminal(raw, property, value, guards);
         if (guarded) {
           return guarded;
         }
@@ -65,9 +67,9 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
           return typeof value === "function" ? value.bind(raw) : value;
         }
 
-        if (property === "$returningId" && typeof value === "function" && guard) {
+        if (property === "$returningId" && typeof value === "function" && guards) {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guard);
+            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guards);
         }
 
         if ((property === "$returningId" || property === "run") && typeof value === "function") {
@@ -76,7 +78,7 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
 
         if (property === "returning" && typeof value === "function") {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guard);
+            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guards);
         }
 
         if (property === "onConflictDoUpdate" && typeof value === "function") {
@@ -100,19 +102,22 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
               [configRecord.set as Record<string, unknown>],
               options,
             );
+            if (guards) {
+              guards.current = combineReferenceGuards(guards.current, setGuard);
+            }
             return wrapScopedInsertResult(
               db,
               value.call(raw, guardedConfig),
               rule,
               options,
-              combineReferenceGuards(guard, setGuard),
+              guards,
             );
           };
         }
 
         if (property === "onConflictDoNothing" && typeof value === "function") {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(db, value.apply(raw, args), rule, options, guard);
+            wrapScopedInsertResult(db, value.apply(raw, args), rule, options, guards);
         }
 
         if (property === "onDuplicateKeyUpdate" && typeof value === "function") {
@@ -133,15 +138,19 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
   ) as TResult;
 }
 
+/** The reference check a mutation must pass before it executes, shared by every wrapper of it. */
+type ReferenceGuardHolder = { current: ReferenceGuard | undefined };
+
 /**
- * For a mutation that carries scoped references, return a replacement for a terminal method that
- * runs the reference guard first, or `undefined` when `property` is not a terminal method.
+ * For a mutation on a table with scoped references, return a replacement for a terminal method that
+ * runs the current reference guard first, or `undefined` when `property` is not a terminal method.
+ * The guard is read when the method runs, not when it is looked up.
  */
 function getGuardedTerminal(
   raw: object,
   property: string | symbol,
   value: unknown,
-  guard: ReferenceGuard,
+  guards: ReferenceGuardHolder,
 ): unknown {
   if (typeof value !== "function") {
     return undefined;
@@ -150,7 +159,7 @@ function getGuardedTerminal(
   if (property === "run") {
     // `.run()` is synchronous on synchronous SQLite drivers, so the guard must not force a promise.
     return (...args: unknown[]) => {
-      const pending = guard.run();
+      const pending = guards.current?.run();
       return pending ? pending.then(() => value.apply(raw, args)) : value.apply(raw, args);
     };
   }
@@ -162,7 +171,7 @@ function getGuardedTerminal(
   // Resolving with the raw builder executes it, after the guard has passed.
   const execute = () =>
     Promise.resolve()
-      .then(() => guard.run())
+      .then(() => guards.current?.run())
       .then(() => raw as PromiseLike<unknown>);
   if (property === "then") {
     return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
@@ -232,8 +241,10 @@ export function createScopedInsertBuilder<TScope, TTable extends ScopedTable>(
         }
       }
 
-      const guard = createReferenceGuard(db, rule, valuesArray, options);
-      return wrapScopedInsertResult(db, insertBuilder.values(valuesOrArray), rule, options, guard);
+      const guards = rule.references && {
+        current: createReferenceGuard(db, rule, valuesArray, options),
+      };
+      return wrapScopedInsertResult(db, insertBuilder.values(valuesOrArray), rule, options, guards);
     },
   };
 }
@@ -256,13 +267,14 @@ export function createScopedUpdateBuilder<TScope, TTable extends ScopedTable>(
         }
       }
       const guard = createReferenceGuard(db, rule, [values], options);
+      const guards = guard && { current: guard };
       const setBuilder = updateBuilder.set(values);
 
       return {
         where(condition: SQL | undefined) {
           assertWhereAllowed(condition, rule, options);
           const rawResult = setBuilder.where(scopeCondition(condition, rule, options));
-          return createScopedMutationResult(rawResult, guard);
+          return createScopedMutationResult(rawResult, guards);
         },
       };
     },
@@ -290,11 +302,11 @@ export function createScopedDeleteBuilder<TScope, TTable extends ScopedTable>(
 
 /**
  * Wrap a mutation result with the scoped facade type while preserving dialect terminal methods.
- * `guard`, when present, verifies the mutation's scoped references before a terminal method runs it.
+ * `guards`, when present, verifies the mutation's scoped references before a terminal method runs it.
  */
 function createScopedMutationResult<TRaw>(
   rawResult: TRaw,
-  guard?: ReferenceGuard,
+  guards?: ReferenceGuardHolder,
 ): ScopedMutationResult<TRaw> {
   if (!rawResult || typeof rawResult !== "object") {
     return rawResult as ScopedMutationResult<TRaw>;
@@ -317,7 +329,7 @@ function createScopedMutationResult<TRaw>(
         }
 
         const value = Reflect.get(rawResult as object, property, rawResult);
-        const guarded = guard && getGuardedTerminal(rawResult as object, property, value, guard);
+        const guarded = guards && getGuardedTerminal(rawResult as object, property, value, guards);
         if (guarded) {
           return guarded;
         }
@@ -328,7 +340,7 @@ function createScopedMutationResult<TRaw>(
 
         if (property === "returning" && typeof value === "function") {
           return (...args: unknown[]) =>
-            createScopedMutationResult(value.apply(rawResult, args), guard);
+            createScopedMutationResult(value.apply(rawResult, args), guards);
         }
 
         if (property === "run" && typeof value === "function") {

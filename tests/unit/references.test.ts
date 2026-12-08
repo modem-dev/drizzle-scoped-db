@@ -1,4 +1,5 @@
-import { pgTable, text } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
+import { PgDialect, pgTable, text } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 
 import { createScopedDb, InvalidScopedReferenceError, scopeByColumn } from "../../src/index";
@@ -20,14 +21,21 @@ const assignmentsTbl = pgTable("assignments", {
 
 type DriverMode = "sync" | "async-all" | "thenable";
 
+const dialect = new PgDialect();
+
 /**
- * Minimal Drizzle-shaped db for the reference guard. `scopedValues` is what the scoped target
- * lookup returns; `mode` picks how the driver answers it: a synchronous `.all()`, an asynchronous
- * `.all()`, or a builder that is only thenable.
+ * Minimal Drizzle-shaped db for the reference guard. `scopedValues` are the target values that
+ * exist inside the scope; a lookup returns the ones it asked for, compared without regard to case
+ * the way a uuid column would. `mode` picks how the driver answers: a synchronous `.all()`, an
+ * asynchronous `.all()`, or a builder that is only thenable.
  */
 function createReferenceDb(scopedValues: readonly unknown[], mode: DriverMode) {
   const state = { lookups: 0, executed: [] as string[] };
-  const rows = () => scopedValues.map((value) => ({ value }));
+  const fold = (value: unknown) => String(value).toLowerCase();
+  const rows = (condition: SQL) => {
+    const requested = new Set(dialect.sqlToQuery(condition).params.map(fold));
+    return scopedValues.filter((value) => requested.has(fold(value))).map((value) => ({ value }));
+  };
 
   const result = (label: string): Record<string, unknown> => ({
     label,
@@ -49,12 +57,13 @@ function createReferenceDb(scopedValues: readonly unknown[], mode: DriverMode) {
   const db = {
     select: () => ({
       from: () => ({
-        where: () => {
+        where: (condition: SQL) => {
           state.lookups += 1;
+          const found = rows(condition);
           if (mode === "thenable") {
-            return Promise.resolve(rows());
+            return Promise.resolve(found);
           }
-          return { all: () => (mode === "sync" ? rows() : Promise.resolve(rows())) };
+          return { all: () => (mode === "sync" ? found : Promise.resolve(found)) };
         },
       }),
     }),
@@ -191,6 +200,68 @@ describe("scoped references", () => {
         projectId: true,
       } as never),
     ).toThrow(InvalidScopedReferenceError);
+  });
+
+  it("lets the database decide when it returns a value in another form", async () => {
+    // The scope holds "project-1"; the caller writes it in upper case, as with a Postgres uuid.
+    const { scopedDb, state } = createScoped(["project-1"], "thenable");
+
+    await scopedDb.insert(tasksTbl).values({ ...task, projectId: "PROJECT-1" });
+    // One lookup for the batch, one more for the value whose text did not match.
+    expect(state.lookups).toBe(2);
+    expect(state.executed).toEqual(["insert"]);
+
+    await expect(
+      scopedDb.insert(tasksTbl).values([
+        { ...task, projectId: "PROJECT-1" },
+        { ...task, id: "task-2", projectId: "project-2" },
+      ]),
+    ).rejects.toThrow(InvalidScopedReferenceError);
+    expect(state.executed).toEqual(["insert"]);
+
+    const sync = createScoped(["project-1"], "sync");
+    const insert = sync.scopedDb.insert(tasksTbl).values({ ...task, projectId: "PROJECT-1" });
+    expect((insert as unknown as { run(): string }).run()).toBe("ran");
+  });
+
+  it("applies a conflict update's check to every wrapper of the same insert", async () => {
+    const { scopedDb, state } = createScoped(["project-1"], "thenable");
+
+    // Drizzle's conflict methods change the builder in place, so the first wrapper would run the
+    // conflict update too.
+    const insert = scopedDb.insert(tasksTbl).values({ ...task, projectId: "project-1" });
+    const then = (insert as unknown as PromiseLike<unknown>).then;
+    (insert as unknown as { onConflictDoUpdate(config: unknown): unknown }).onConflictDoUpdate({
+      target: tasksTbl.id,
+      set: { projectId: "project-2" },
+    });
+
+    await expect(insert).rejects.toThrow(InvalidScopedReferenceError);
+    await expect(then.call(insert, (value) => value)).rejects.toThrow(InvalidScopedReferenceError);
+    expect(state.executed).toEqual([]);
+  });
+
+  it("checks only the part of an upsert that sets a reference", async () => {
+    type Upsert = { onConflictDoUpdate(config: unknown): PromiseLike<unknown> };
+    const { scopedDb, state } = createScoped(["project-1"], "thenable");
+
+    // The inserted row sets the reference; the conflict update leaves it alone.
+    const fromValues = scopedDb.insert(tasksTbl).values({ ...task, projectId: "project-1" });
+    await (fromValues as unknown as Upsert).onConflictDoUpdate({
+      target: tasksTbl.id,
+      set: { title: "Renamed" },
+    });
+    expect(state.lookups).toBe(1);
+
+    // The inserted row has no assignee; the conflict update sets one outside the scope.
+    const assignment = { id: "a-1", workspaceId: "workspace-1", regionId: "us" };
+    const fromConflict = scopedDb.insert(assignmentsTbl).values(assignment);
+    await expect(
+      (fromConflict as unknown as Upsert).onConflictDoUpdate({
+        target: assignmentsTbl.id,
+        set: { assigneeId: "user-2" },
+      }),
+    ).rejects.toThrow(InvalidScopedReferenceError);
   });
 
   it("supports references on composite column rules and an explicit payload key", async () => {
