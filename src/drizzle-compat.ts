@@ -1,4 +1,4 @@
-import { type SQL, type Table } from "drizzle-orm";
+import { type Column, type SQL, type Table } from "drizzle-orm";
 
 /** Drizzle stores the underlying table name here even when a query aliases the table (e.g. the
  *  relational query API aliases columns to the table's TS name). */
@@ -91,4 +91,10 @@ function isColumnOnTable(chunk: object, expectedTableKey?: string): boolean {
  *  rule while still distinguishing genuinely different tables. */
 function getTableKey(table: Table): string | undefined {
   return (table as object as Record<symbol, string>)[ORIGINAL_TABLE_NAME];
+}
+
+/** Read the table a column belongs to. Every Drizzle column holds its table at runtime, but the
+ *  1.0 line no longer declares the property on the dialect-generic `Column` type. */
+export function getColumnTable(column: Column): Table {
+  return (column as unknown as { table: Table }).table;
 }

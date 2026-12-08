@@ -5,6 +5,7 @@ import { alias as pgAlias, pgTable, text } from "drizzle-orm/pg-core";
 import {
   createScopedDb,
   InvalidScopedInsertError,
+  InvalidScopedReferenceError,
   MissingScopedPredicateError,
   MissingScopedWhereError,
   scopeByColumn,
@@ -874,6 +875,174 @@ describe("Postgres/PGlite integration", () => {
       expect(scopedRows).toEqual([
         expect.objectContaining({ id: "project-1", name: "Scoped upsert" }),
       ]);
+    } finally {
+      await closePgIntegrationDb(db);
+    }
+  });
+
+  function createReferencingPgDb(db: PgIntegrationDb) {
+    return createScopedDb(db, {
+      scopeName: "workspace",
+      scopeValue: "workspace-1",
+      strict: false,
+      rules: [
+        scopeByColumn(pgProjects, pgProjects.workspaceId),
+        scopeByColumn(pgTasks, pgTasks.workspaceId, {
+          references: [{ column: pgTasks.projectId, to: pgProjects.id }],
+        }),
+      ],
+    });
+  }
+
+  const taskIds = async (db: PgIntegrationDb) =>
+    (await db.select({ id: pgTasks.id }).from(pgTasks).orderBy(pgTasks.id)).map((row) => row.id);
+
+  it("rejects inserts whose scoped reference points outside the scope", async () => {
+    const db = await createPgIntegrationDb();
+    try {
+      await seedPgProjects(db);
+      const scopedDb = createReferencingPgDb(db);
+      const task = { workspaceId: "workspace-1", title: "Task" };
+
+      await scopedDb.insert(pgTasks).values({ ...task, id: "task-ok", projectId: "project-1" });
+
+      // project-2 belongs to workspace-2; the row's own workspace column is valid.
+      await expect(
+        scopedDb.insert(pgTasks).values({ ...task, id: "task-foreign", projectId: "project-2" }),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      await expect(
+        scopedDb.insert(pgTasks).values({ ...task, id: "task-missing", projectId: "no-such" }),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      // One bad row rejects the whole statement.
+      await expect(
+        scopedDb.insert(pgTasks).values([
+          { ...task, id: "task-batch-1", projectId: "project-1" },
+          { ...task, id: "task-batch-2", projectId: "project-2" },
+        ]),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      await expect(
+        scopedDb
+          .insert(pgTasks)
+          .values({ ...task, id: "task-returning", projectId: "project-2" })
+          .returning(),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      await expect(
+        scopedDb
+          .insert(pgTasks)
+          .values({ ...task, id: "task-conflict", projectId: "project-2" })
+          .onConflictDoNothing(),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+
+      const returned = await scopedDb
+        .insert(pgTasks)
+        .values([
+          { ...task, id: "task-ok-2", projectId: "project-1" },
+          { ...task, id: "task-ok-3", projectId: "project-1" },
+        ])
+        .returning({ id: pgTasks.id });
+      expect(returned).toEqual([{ id: "task-ok-2" }, { id: "task-ok-3" }]);
+
+      expect(await taskIds(db)).toEqual(["task-ok", "task-ok-2", "task-ok-3"]);
+    } finally {
+      await closePgIntegrationDb(db);
+    }
+  });
+
+  it("rejects updates and conflict updates that repoint a scoped reference outside the scope", async () => {
+    const db = await createPgIntegrationDb();
+    try {
+      await seedPgProjects(db);
+      const scopedDb = createReferencingPgDb(db);
+      const task = { workspaceId: "workspace-1", title: "Task" };
+      await scopedDb.insert(pgTasks).values({ ...task, id: "task-1", projectId: "project-1" });
+
+      await expect(
+        scopedDb.update(pgTasks).set({ projectId: "project-2" }).where(eq(pgTasks.id, "task-1")),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      await expect(
+        scopedDb
+          .update(pgTasks)
+          .set({ projectId: "project-2" })
+          .where(eq(pgTasks.id, "task-1"))
+          .returning(),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      await expect(
+        scopedDb
+          .insert(pgTasks)
+          .values({ ...task, id: "task-1", projectId: "project-1" })
+          .onConflictDoUpdate({ target: pgTasks.id, set: { projectId: "project-2" } }),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+
+      // A payload that leaves the reference alone needs no check, and a valid one passes.
+      await scopedDb.update(pgTasks).set({ title: "Renamed" }).where(eq(pgTasks.id, "task-1"));
+      const updated = await scopedDb
+        .update(pgTasks)
+        .set({ projectId: "project-1", title: "Still in scope" })
+        .where(eq(pgTasks.id, "task-1"))
+        .returning({ title: pgTasks.title, projectId: pgTasks.projectId });
+      expect(updated).toEqual([{ title: "Still in scope", projectId: "project-1" }]);
+      await scopedDb
+        .insert(pgTasks)
+        .values({ ...task, id: "task-1", projectId: "project-1" })
+        .onConflictDoUpdate({
+          target: pgTasks.id,
+          set: { projectId: "project-1", title: "Upserted" },
+        });
+
+      const rows = await db.select().from(pgTasks);
+      expect(rows).toEqual([
+        expect.objectContaining({ projectId: "project-1", title: "Upserted" }),
+      ]);
+    } finally {
+      await closePgIntegrationDb(db);
+    }
+  });
+
+  it("fails closed on reference values it cannot verify and leaves the escape hatch open", async () => {
+    const db = await createPgIntegrationDb();
+    try {
+      await seedPgProjects(db);
+      const scopedDb = createReferencingPgDb(db);
+      const task = { workspaceId: "workspace-1", title: "Task" };
+
+      expect(() =>
+        scopedDb.insert(pgTasks).values({ ...task, id: "task-sql", projectId: sql`'project-2'` }),
+      ).toThrow(InvalidScopedReferenceError);
+      expect(() => scopedDb.update(pgTasks).set({ projectId: sql`'project-2'` })).toThrow(
+        InvalidScopedReferenceError,
+      );
+
+      // Promise helpers other than `then` run the guard too.
+      const caught = await scopedDb
+        .insert(pgTasks)
+        .values({ ...task, id: "task-catch", projectId: "project-2" })
+        .catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(InvalidScopedReferenceError);
+      let finallyRan = false;
+      await expect(
+        scopedDb
+          .insert(pgTasks)
+          .values({ ...task, id: "task-finally", projectId: "project-2" })
+          .finally(() => {
+            finallyRan = true;
+          }),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      expect(finallyRan).toBe(true);
+
+      await expect(
+        scopedDb.transaction(async (tx) => {
+          await tx.insert(pgTasks).values({ ...task, id: "task-tx-ok", projectId: "project-1" });
+          await tx.insert(pgTasks).values({ ...task, id: "task-tx-bad", projectId: "project-2" });
+        }),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      expect(await taskIds(db)).toEqual([]);
+
+      // The local escape is unchanged: the raw builder runs without the reference check.
+      await scopedDb
+        .insert(pgTasks)
+        .values({ ...task, id: "task-unsafe", projectId: "project-2" })
+        .$unsafeUnscoped();
+      expect(await taskIds(db)).toEqual(["task-unsafe"]);
     } finally {
       await closePgIntegrationDb(db);
     }

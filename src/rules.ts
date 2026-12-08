@@ -10,9 +10,11 @@ import type {
   ScopeByColumnMapOptions,
   ScopeByPredicateEntry,
   ScopeByPredicateOptions,
+  ScopedReference,
   ScopedTable,
   ScopedTableRule,
   ScopeByColumnOptions,
+  ScopeReferenceEntry,
   ScopeRule,
 } from "./types.js";
 
@@ -107,6 +109,7 @@ function createSingleColumnRule<TScope, TTable extends ScopedTable>(
         }
       : undefined,
     hasScopeInWhere: (condition) => containsColumnFilter(condition, columnName, table),
+    references: normalizeReferences(table, options.references),
     relational: createColumnRelationalSupport(table, column, columnName),
   };
 }
@@ -152,6 +155,7 @@ function createCompositeColumnRule<TScope, TTable extends ScopedTable>(
       }),
     hasScopeInWhere: (condition) =>
       entries.every((entry) => containsColumnFilter(condition, entry.columnName, table)),
+    references: normalizeReferences(table, options.references),
     relational: createCompositeRelationalSupport(table, entries),
   };
 }
@@ -201,6 +205,27 @@ function normalizeColumnEntry<TScope>(
       }),
     equals: config.equals ?? Object.is,
   };
+}
+
+/** Resolve declared references to payload keys once, so mutations only read plain properties. */
+function normalizeReferences(
+  table: ScopedTable,
+  references: readonly ScopeReferenceEntry[] | undefined,
+): readonly ScopedReference[] | undefined {
+  if (!references || references.length === 0) {
+    return undefined;
+  }
+
+  return references.map((entry) => {
+    const columnName = getColumnName(entry.column, "scopeByColumn() references");
+    const key = entry.key ?? inferColumnKey(table, entry.column, columnName);
+    if (!key) {
+      throw new Error(
+        `Unable to infer the payload key for scoped reference "${columnName}". Pass \`key\` on the reference.`,
+      );
+    }
+    return { key, columnName, target: entry.to };
+  });
 }
 
 function inferColumnKey(

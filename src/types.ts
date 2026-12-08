@@ -72,6 +72,8 @@ export type ScopedTableRule<
    * Required when `strict` mode is enabled; rules without a detector fail strict validation.
    */
   hasScopeInWhere?: (condition: SQL | undefined) => boolean;
+  /** Columns whose written values must identify rows inside the current scope of another scoped table. */
+  references?: readonly ScopedReference[];
   /** Optional support for Drizzle relational query APIs beyond SQL/callback predicates. */
   relational?: {
     /** Drizzle 1.0 RQBv2 object-filter support for relational `db.query.*` wrappers. */
@@ -82,6 +84,26 @@ export type ScopedTableRule<
       hasScopeInWhere?: (condition: unknown) => boolean;
     };
   };
+};
+
+/** Normalized scoped reference carried by a rule. */
+export type ScopedReference = {
+  /** Insert row / update payload property that holds the reference value. */
+  key: string;
+  /** SQL column name of the referencing column, used in errors. */
+  columnName: string;
+  /** Column on the referenced scoped table that the written value must match. */
+  target: Column;
+};
+
+/** One scoped reference declared on `scopeByColumn(...)`. */
+export type ScopeReferenceEntry = {
+  /** Column on this table that holds the reference, for example `tasks.projectId`. */
+  column: Column;
+  /** Column on another scoped table that the value must match inside the current scope, for example `projects.id`. */
+  to: Column;
+  /** Insert row / update payload property to read. Defaults to the column's key on the table. */
+  key?: string;
 };
 
 /** Public scoped rule returned by the declarative rule helpers. */
@@ -113,6 +135,8 @@ export type ScopeByColumnMapOptions = {
   queryName?: string;
   /** Human-readable table name used in errors. */
   tableName?: string;
+  /** Columns that must reference rows inside the current scope of another scoped table. */
+  references?: readonly ScopeReferenceEntry[];
 };
 
 export type ScopeByPredicateEntry<TScope> = {
@@ -154,6 +178,12 @@ export type ScopedDbErrors<TScope> = {
     scopeValue: TScope,
   ) => Error;
   invalidConflictTarget?: (tableName: string, scopeName: string, scopeValue: TScope) => Error;
+  invalidReference?: (
+    tableName: string,
+    columnName: string,
+    scopeName: string,
+    scopeValue: TScope,
+  ) => Error;
 };
 
 /** Options for creating a scoped Drizzle wrapper. */
@@ -589,4 +619,6 @@ export type ScopeByColumnOptions<TScope> = {
   columnName?: string;
   /** Custom equality function for insert/update validation. Defaults to Object.is. */
   equals?: (rowValue: unknown, scopeValue: TScope) => boolean;
+  /** Columns that must reference rows inside the current scope of another scoped table. */
+  references?: readonly ScopeReferenceEntry[];
 };

@@ -9,6 +9,7 @@ import type {
   ScopedUpdateBuilder,
 } from "../types.js";
 import type { DrizzleLikeDb, NormalizedCreateScopedDbOptions } from "./options.js";
+import { combineReferenceGuards, createReferenceGuard, type ReferenceGuard } from "./references.js";
 import {
   assertWhereAllowed,
   createInvalidConflictTargetError,
@@ -23,11 +24,16 @@ import {
  * escape that returns the raw builder (already carrying the scoped values) for conflict/upsert
  * chaining. Safe dialect methods are allowlisted, validated where needed, and rewrapped when they
  * keep chaining; unknown raw builder methods throw instead of reopening unguarded builder state.
+ *
+ * When the insert carries scoped references, `guard` verifies them before any terminal method runs
+ * the statement, and follows the chain through `.returning(...)` and conflict methods.
  */
 function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult extends object>(
+  db: object,
   raw: TResult,
   rule: ScopedTableRule<TScope, TTable>,
   options: NormalizedCreateScopedDbOptions<TScope>,
+  guard: ReferenceGuard | undefined,
 ): TResult {
   return new Proxy(
     {},
@@ -50,8 +56,18 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
           };
         }
 
+        const guarded = guard && getGuardedTerminal(raw, property, value, guard);
+        if (guarded) {
+          return guarded;
+        }
+
         if (property === "then" || property === "catch" || property === "finally") {
           return typeof value === "function" ? value.bind(raw) : value;
+        }
+
+        if (property === "$returningId" && typeof value === "function" && guard) {
+          return (...args: unknown[]) =>
+            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guard);
         }
 
         if ((property === "$returningId" || property === "run") && typeof value === "function") {
@@ -60,7 +76,7 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
 
         if (property === "returning" && typeof value === "function") {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(value.apply(raw, args) as TResult, rule, options);
+            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guard);
         }
 
         if (property === "onConflictDoUpdate" && typeof value === "function") {
@@ -77,13 +93,26 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
                 : ((configRecord.setWhere ?? legacyWhere) as SQL | undefined);
             const setWhere = callerSetWhere ? and(callerSetWhere, scopeGuard) : scopeGuard;
             const guardedConfig = { ...configWithoutLegacyWhere, setWhere };
-            return wrapScopedInsertResult(value.call(raw, guardedConfig), rule, options);
+            // The conflict update can repoint references too, so its payload is checked as well.
+            const setGuard = createReferenceGuard(
+              db,
+              rule,
+              [configRecord.set as Record<string, unknown>],
+              options,
+            );
+            return wrapScopedInsertResult(
+              db,
+              value.call(raw, guardedConfig),
+              rule,
+              options,
+              combineReferenceGuards(guard, setGuard),
+            );
           };
         }
 
         if (property === "onConflictDoNothing" && typeof value === "function") {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(value.apply(raw, args), rule, options);
+            wrapScopedInsertResult(db, value.apply(raw, args), rule, options, guard);
         }
 
         if (property === "onDuplicateKeyUpdate" && typeof value === "function") {
@@ -102,6 +131,47 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
       },
     },
   ) as TResult;
+}
+
+/**
+ * For a mutation that carries scoped references, return a replacement for a terminal method that
+ * runs the reference guard first, or `undefined` when `property` is not a terminal method.
+ */
+function getGuardedTerminal(
+  raw: object,
+  property: string | symbol,
+  value: unknown,
+  guard: ReferenceGuard,
+): unknown {
+  if (typeof value !== "function") {
+    return undefined;
+  }
+
+  if (property === "run") {
+    // `.run()` is synchronous on synchronous SQLite drivers, so the guard must not force a promise.
+    return (...args: unknown[]) => {
+      const pending = guard.run();
+      return pending ? pending.then(() => value.apply(raw, args)) : value.apply(raw, args);
+    };
+  }
+
+  if (property !== "then" && property !== "catch" && property !== "finally") {
+    return undefined;
+  }
+
+  // Resolving with the raw builder executes it, after the guard has passed.
+  const execute = () =>
+    Promise.resolve()
+      .then(() => guard.run())
+      .then(() => raw as PromiseLike<unknown>);
+  if (property === "then") {
+    return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+      execute().then(onFulfilled, onRejected);
+  }
+  if (property === "catch") {
+    return (onRejected?: (reason: unknown) => unknown) => execute().catch(onRejected);
+  }
+  return (onFinally?: () => void) => execute().finally(onFinally);
 }
 
 function isUnsafeObjectPrototypeProperty(property: string | symbol): boolean {
@@ -162,7 +232,8 @@ export function createScopedInsertBuilder<TScope, TTable extends ScopedTable>(
         }
       }
 
-      return wrapScopedInsertResult(insertBuilder.values(valuesOrArray), rule, options);
+      const guard = createReferenceGuard(db, rule, valuesArray, options);
+      return wrapScopedInsertResult(db, insertBuilder.values(valuesOrArray), rule, options, guard);
     },
   };
 }
@@ -184,13 +255,14 @@ export function createScopedUpdateBuilder<TScope, TTable extends ScopedTable>(
           throw createInvalidUpdateError(getRuleTableName(rule), values, options);
         }
       }
+      const guard = createReferenceGuard(db, rule, [values], options);
       const setBuilder = updateBuilder.set(values);
 
       return {
         where(condition: SQL | undefined) {
           assertWhereAllowed(condition, rule, options);
           const rawResult = setBuilder.where(scopeCondition(condition, rule, options));
-          return createScopedMutationResult(rawResult);
+          return createScopedMutationResult(rawResult, guard);
         },
       };
     },
@@ -216,8 +288,14 @@ export function createScopedDeleteBuilder<TScope, TTable extends ScopedTable>(
   };
 }
 
-/** Wrap a mutation result with the scoped facade type while preserving dialect terminal methods. */
-function createScopedMutationResult<TRaw>(rawResult: TRaw): ScopedMutationResult<TRaw> {
+/**
+ * Wrap a mutation result with the scoped facade type while preserving dialect terminal methods.
+ * `guard`, when present, verifies the mutation's scoped references before a terminal method runs it.
+ */
+function createScopedMutationResult<TRaw>(
+  rawResult: TRaw,
+  guard?: ReferenceGuard,
+): ScopedMutationResult<TRaw> {
   if (!rawResult || typeof rawResult !== "object") {
     return rawResult as ScopedMutationResult<TRaw>;
   }
@@ -239,12 +317,18 @@ function createScopedMutationResult<TRaw>(rawResult: TRaw): ScopedMutationResult
         }
 
         const value = Reflect.get(rawResult as object, property, rawResult);
+        const guarded = guard && getGuardedTerminal(rawResult as object, property, value, guard);
+        if (guarded) {
+          return guarded;
+        }
+
         if (property === "then" || property === "catch" || property === "finally") {
           return typeof value === "function" ? value.bind(rawResult) : value;
         }
 
         if (property === "returning" && typeof value === "function") {
-          return (...args: unknown[]) => createScopedMutationResult(value.apply(rawResult, args));
+          return (...args: unknown[]) =>
+            createScopedMutationResult(value.apply(rawResult, args), guard);
         }
 
         if (property === "run" && typeof value === "function") {

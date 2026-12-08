@@ -2,6 +2,7 @@ export { assertDrizzleCompatibility, containsColumnFilter } from "./drizzle-comp
 export {
   InvalidScopedConflictTargetError,
   InvalidScopedInsertError,
+  InvalidScopedReferenceError,
   InvalidScopedUpdateError,
   MissingScopedPredicateError,
   MissingScopedWhereError,
@@ -30,4 +31,5 @@ export type {
   ScopeByColumnOptions,
   ScopeByPredicateEntry,
   ScopeByPredicateOptions,
+  ScopeReferenceEntry,
 } from "./types.js";

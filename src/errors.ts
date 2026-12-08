@@ -34,6 +34,16 @@ export class InvalidScopedUpdateError extends Error {
   }
 }
 
+/** Error thrown when a scoped write references a row that is not inside the current scope. */
+export class InvalidScopedReferenceError extends Error {
+  constructor(scopeName: string, tableName: string, columnName: string) {
+    super(
+      `Write on table "${tableName}" sets "${columnName}" to a value that is not a row in the current ${scopeName} scope, or that cannot be verified.`,
+    );
+    this.name = "InvalidScopedReferenceError";
+  }
+}
+
 /** Error thrown when a scoped upsert conflict target cannot prove it includes the scope. */
 export class InvalidScopedConflictTargetError extends Error {
   constructor(scopeName: string, tableName: string) {

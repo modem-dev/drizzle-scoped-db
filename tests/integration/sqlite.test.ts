@@ -4,6 +4,7 @@ import { alias as sqliteAlias } from "drizzle-orm/sqlite-core";
 import {
   createScopedDb,
   InvalidScopedInsertError,
+  InvalidScopedReferenceError,
   MissingScopedPredicateError,
   scopeByColumn,
 } from "../../src/index";
@@ -661,6 +662,81 @@ describe("SQLite/sql.js integration", () => {
         .from(sqliteProjects)
         .where(eq(sqliteProjects.id, "project-5"));
       expect(invalidInsertRollbackRows).toEqual([]);
+    } finally {
+      closeSqliteIntegrationDb(harness);
+    }
+  });
+  it("checks scoped references synchronously for `.run()` and when awaited", async () => {
+    const harness = await createSqliteIntegrationDb();
+    try {
+      await seedSqliteProjects(harness.db);
+      const scopedDb = createScopedDb(harness.db, {
+        scopeName: "workspace",
+        scopeValue: "workspace-1",
+        strict: false,
+        rules: [
+          scopeByColumn(sqliteProjects, sqliteProjects.workspaceId),
+          scopeByColumn(sqliteTasks, sqliteTasks.workspaceId, {
+            references: [{ column: sqliteTasks.projectId, to: sqliteProjects.id }],
+          }),
+        ],
+      });
+      const task = { workspaceId: "workspace-1", title: "Task" };
+
+      scopedDb
+        .insert(sqliteTasks)
+        .values({ ...task, id: "task-run", projectId: "project-1" })
+        .run();
+      await scopedDb
+        .insert(sqliteTasks)
+        .values({ ...task, id: "task-await", projectId: "project-1" });
+
+      // sql.js is a synchronous driver, so a rejected `.run()` throws at the call.
+      expect(() =>
+        scopedDb
+          .insert(sqliteTasks)
+          .values({ ...task, id: "task-foreign", projectId: "project-2" })
+          .run(),
+      ).toThrow(InvalidScopedReferenceError);
+      await expect(
+        scopedDb
+          .insert(sqliteTasks)
+          .values({ ...task, id: "task-foreign", projectId: "project-2" }),
+      ).rejects.toThrow(InvalidScopedReferenceError);
+      expect(() =>
+        scopedDb
+          .update(sqliteTasks)
+          .set({ projectId: "project-2" })
+          .where(eq(sqliteTasks.id, "task-run"))
+          .run(),
+      ).toThrow(InvalidScopedReferenceError);
+      expect(() =>
+        scopedDb
+          .insert(sqliteTasks)
+          .values({ ...task, id: "task-run", projectId: "project-1" })
+          .onConflictDoUpdate({ target: sqliteTasks.id, set: { projectId: "project-2" } })
+          .run(),
+      ).toThrow(InvalidScopedReferenceError);
+
+      scopedDb
+        .update(sqliteTasks)
+        .set({ projectId: "project-1", title: "Updated" })
+        .where(eq(sqliteTasks.id, "task-run"))
+        .run();
+      scopedDb
+        .insert(sqliteTasks)
+        .values({ ...task, id: "task-await", projectId: "project-1" })
+        .onConflictDoUpdate({
+          target: sqliteTasks.id,
+          set: { projectId: "project-1", title: "Upserted" },
+        })
+        .run();
+
+      const rows = await harness.db.select().from(sqliteTasks).orderBy(sqliteTasks.id);
+      expect(rows).toEqual([
+        expect.objectContaining({ id: "task-await", projectId: "project-1", title: "Upserted" }),
+        expect.objectContaining({ id: "task-run", projectId: "project-1", title: "Updated" }),
+      ]);
     } finally {
       closeSqliteIntegrationDb(harness);
     }
