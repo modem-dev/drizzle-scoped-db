@@ -230,7 +230,7 @@ const rules = [
 await workspaceDb.insert(tasks).values({ id, workspaceId, projectId, title });
 ```
 
-Each reference names a column on the scoped table and the column it must match on another table that has its own rule. Before an insert, an update, or an `onConflictDoUpdate` whose payload sets the column, the wrapper selects the written values from the target table under that table's scope predicate and throws `InvalidScopedReferenceError` if any are missing. That is one extra query per referenced column that the payload sets, however many rows it has. Payloads that leave the column alone, and `null` values, are not checked.
+Each reference names a column on the scoped table and the column it must match on another table that has its own rule. Before an insert, an update, or an `onConflictDoUpdate` whose payload sets the column, the wrapper selects the written values from the target table under that table's scope predicate and throws `InvalidScopedReferenceError` if any are missing. That is one extra query per referenced column that the payload sets, however many rows it has. A value the database returns in another form than it was written in, such as an upper-case uuid, is looked up once more on its own so the database's equality decides. Payloads that leave the column alone, and `null` values, are not checked.
 
 Details:
 

@@ -61,7 +61,7 @@ export function createReferenceGuard<TScope>(
     return undefined;
   }
 
-  return { run: () => runChecks(db as DrizzleLikeDb, rule, checks, options, 0) };
+  return { run: () => runChecks(db as DrizzleLikeDb, rule, checks, options) };
 }
 
 /** Run two guards in order. Either may be absent. */
@@ -85,36 +85,45 @@ function runChecks<TScope>(
   rule: ScopedTableRule<TScope>,
   checks: readonly ReferenceCheck[],
   options: NormalizedCreateScopedDbOptions<TScope>,
-  start: number,
 ): PromiseLike<void> | undefined {
-  for (let index = start; index < checks.length; index++) {
-    const check = checks[index] as ReferenceCheck;
-    const result = selectScopedTargets(db, check, options);
-    if (isThenable(result)) {
-      return result.then((found) => {
-        assertAllFound(rule, check, found, options);
-        return runChecks(db, rule, checks, options, index + 1);
-      });
-    }
-    assertAllFound(rule, check, result, options);
-  }
-  return undefined;
+  return forEachInOrder(checks, (check) =>
+    andThen(selectScopedTargets(db, check.reference, check.values, options), (found) => {
+      const foundValues = new Set(found.map((row) => String(row.value)));
+      const unmatched = check.values.filter((value) => !foundValues.has(String(value)));
+      // A database can hand a value back in another form than it was written in: Postgres lowers
+      // the case of a uuid, for one. Text comparison cannot tell such a value from a missing one,
+      // so each leftover value is looked up on its own and the database's equality decides.
+      return forEachInOrder(unmatched, (value) =>
+        andThen(selectScopedTargets(db, check.reference, [value], options), (rows) => {
+          if (rows.length === 0) {
+            throw createInvalidReferenceError(
+              getRuleTableName(rule),
+              check.reference.columnName,
+              options,
+            );
+          }
+          return undefined;
+        }),
+      );
+    }),
+  );
 }
 
-/** Select the referenced values that exist inside the current scope of the target table. */
+/** Select the given values that exist inside the current scope of the reference's target table. */
 function selectScopedTargets<TScope>(
   db: DrizzleLikeDb,
-  check: ReferenceCheck,
+  reference: ScopedReference,
+  values: readonly unknown[],
   options: NormalizedCreateScopedDbOptions<TScope>,
 ): TargetRows | PromiseLike<TargetRows> {
-  const target = check.reference.target;
+  const target = reference.target;
   // normalizeOptions already verified that every reference target has a rule.
   const targetTable = getColumnTable(target);
   const targetRule = getRuleForTable(targetTable, options) as ScopedTableRule<TScope>;
   const query = db
     .select({ value: target })
     .from(targetTable)
-    .where(and(inArray(target, check.values), requireScopePredicate(targetRule, options)));
+    .where(and(inArray(target, [...values]), requireScopePredicate(targetRule, options)));
 
   // Synchronous SQLite drivers answer through `.all()`; awaiting the builder would defer the check
   // past a synchronous `.run()`.
@@ -123,16 +132,27 @@ function selectScopedTargets<TScope>(
 
 type TargetRows = readonly { value: unknown }[];
 
-function assertAllFound<TScope>(
-  rule: ScopedTableRule<TScope>,
-  check: ReferenceCheck,
-  found: TargetRows,
-  options: NormalizedCreateScopedDbOptions<TScope>,
-): void {
-  const foundValues = new Set(found.map((row) => String(row.value)));
-  if (check.values.some((value) => !foundValues.has(String(value)))) {
-    throw createInvalidReferenceError(getRuleTableName(rule), check.reference.columnName, options);
+/** Run `step` for each item in order, staying synchronous for as long as the driver does. */
+function forEachInOrder<T>(
+  items: readonly T[],
+  step: (item: T) => PromiseLike<void> | undefined,
+  start = 0,
+): PromiseLike<void> | undefined {
+  for (let index = start; index < items.length; index++) {
+    const pending = step(items[index] as T);
+    if (pending) {
+      return pending.then(() => forEachInOrder(items, step, index + 1));
+    }
   }
+  return undefined;
+}
+
+/** Continue with `next` once `value` is available, without forcing a synchronous value into a promise. */
+function andThen<T>(
+  value: T | PromiseLike<T>,
+  next: (value: T) => PromiseLike<void> | undefined,
+): PromiseLike<void> | undefined {
+  return isThenable(value) ? value.then(next) : next(value);
 }
 
 function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
