@@ -52,7 +52,8 @@ async function noteBodies(db: PgIntegrationDb): Promise<Record<string, string>> 
   return Object.fromEntries(rows.map((row) => [row.id, row.body]));
 }
 
-describe("scopeByParent against the real PGlite driver", () => {
+// PGlite starts cold in each test file, which can take several seconds under coverage on CI.
+describe("scopeByParent against the real PGlite driver", { timeout: 20_000 }, () => {
   it("limits reads of a child table to rows whose parent is in scope", async () => {
     const db = await createPgIntegrationDb();
     try {
