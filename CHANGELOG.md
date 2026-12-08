@@ -4,6 +4,10 @@ All notable user-visible changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `onUnsafeAccess` option on `createScopedDb`. It is called each time the unscoped DB property is read or `.$unsafeUnscoped()` is called, with the escape kind, scope name, scope value, and (for `.$unsafeUnscoped()`) the table, before the raw handle is returned. Throwing from it refuses the escape. Exports the `UnsafeAccess` type.
+
 ## [0.17.0] - 2026-09-03
 
 ### Changed

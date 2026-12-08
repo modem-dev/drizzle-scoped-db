@@ -30,4 +30,5 @@ export type {
   ScopeByColumnOptions,
   ScopeByPredicateEntry,
   ScopeByPredicateOptions,
+  UnsafeAccess,
 } from "./types.js";
