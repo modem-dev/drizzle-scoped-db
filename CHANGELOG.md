@@ -6,7 +6,7 @@ All notable user-visible changes to this project are documented in this file.
 
 ### Added
 
-- A JavaScript example that reuses a project from an existing scoped read to create a task without a preflight query or a new package API.
+- A JavaScript example that requires an explicit project ID and intended workspace before a task insert, without a lookup or a new package API.
 
 ### Fixed
 
