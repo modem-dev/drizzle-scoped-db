@@ -10,6 +10,10 @@ All notable user-visible changes to this project are documented in this file.
 - `errors.invalidReference` factory for customizing that error, and the `ScopeReferenceEntry` type.
 - `scopeByParent(table, parent, options)` for tables that have no scope column and belong to the scope through one or more parent tables, such as comments on a task or a join table. Reads, updates, deletes, and upsert conflict updates are limited to rows whose parent key is inside the parent's scope; inserts and updates that set a parent key verify it like a scoped reference. Exports `ScopeByParentOptions` and `ScopePredicateResolver`.
 
+### Fixed
+
+- Scoped `insert(...)` results keep `.returning(...)`, `.onConflictDoNothing(...)`, and `.onConflictDoUpdate(...)` in their types on Drizzle 1.0 RC 6, whose `db.insert(table, ...columns)` signature the raw builder inference did not match.
+
 ## [0.17.0] - 2026-09-03
 
 ### Changed
