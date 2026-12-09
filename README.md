@@ -198,47 +198,27 @@ await workspaceDb
   .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)));
 ```
 
-## Scoped references
+## Reuse a project from a scoped read
 
-Insert and update validation checks a row's own scope column. It does not look at the row's foreign keys, so a write can carry the right scope value and still point at another scope's row:
+An insert checks the task's own `workspaceId`, not the workspace of its `projectId`. If your app already loads the project, the [JavaScript example](examples/scoped-project-tasks.js) lets you reuse that result when creating a task, with no separate check at write time:
 
-```ts
-// workspaceId is correct, but projectId may belong to another workspace.
-await workspaceDb.insert(tasks).values({ id, workspaceId, projectId, title });
-await workspaceDb
-  .update(tasks)
-  .set({ projectId: otherProjectId })
-  .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)));
+```js
+import { forWorkspace } from "./scoped-project-tasks.js";
+
+const workspaceDb = createScopedDb(db, {
+  scopeName: "workspace",
+  scopeValue: workspaceId, // from trusted request context
+  rules: [scopeByColumn(projects, projects.workspaceId), scopeByColumn(tasks, tasks.workspaceId)],
+});
+const work = forWorkspace(workspaceDb, workspaceId, { projects, tasks });
+
+const project = await work.readProject(projectId); // one scoped SELECT; throws if no row matches
+await work.createTask({ id: taskId, title, project }); // one INSERT
 ```
 
-Declare the reference on the rule and the wrapper verifies it before the write runs:
+`createTask` throws before SQL if it gets a raw ID, a copied object, or a project from another helper instance. Keep the same helper and project object for both calls. A private `WeakMap` remembers the ID from the read, so changing the object's `id` later cannot redirect the insert.
 
-```ts
-const rules = [
-  scopeByColumn(projects, projects.workspaceId),
-  scopeByColumn(memberships, memberships.workspaceId),
-  scopeByColumn(tasks, tasks.workspaceId, {
-    references: [
-      { column: tasks.projectId, to: projects.id },
-      // "the assignee is a member of this workspace"
-      { column: tasks.assigneeId, to: memberships.userId },
-    ],
-  }),
-];
-
-// Throws InvalidScopedReferenceError when projectId is not a project in this workspace.
-await workspaceDb.insert(tasks).values({ id, workspaceId, projectId, title });
-```
-
-Each reference names a column on the scoped table and the column it must match on another table that has its own rule. Before an insert, an update, or an `onConflictDoUpdate` whose payload sets the column, the wrapper selects the written values from the target table under that table's scope predicate and throws `InvalidScopedReferenceError` if any are missing. That is one extra query per referenced column that the payload sets, however many rows it has. A value the database returns in another form than it was written in, such as an upper-case uuid, is looked up once more on its own so the database's equality decides. Payloads that leave the column alone, and `null` values, are not checked.
-
-Details:
-
-- The check runs on the same handle as the write, so inside `transaction(...)` it runs in the transaction. Outside one, the check and the write are two statements. Treat this as a guard against application mistakes, and keep a database constraint, such as a composite foreign key on `(workspace_id, project_id)`, as the guarantee.
-- Reference values must be plain strings, numbers, or bigints. A SQL expression or placeholder cannot be verified up front, so it throws when the payload is supplied. Use `.$unsafeUnscoped()` or `_unsafeUnscopedDb` for those writes.
-- The target table must have a rule; a reference to an unruled table is rejected when the wrapper is created.
-- With synchronous SQLite drivers the check is synchronous too, so `.run()` still throws at the call.
-- `.$unsafeUnscoped()` returns the raw builder and skips the check, like the other scoped guards.
+This is an app-level guard for that call path. It doesn't validate arbitrary IDs without a read or recheck the project at write time. Use a composite foreign key such as `(workspace_id, project_id) REFERENCES projects (workspace_id, id)` when the database must enforce that invariant for all writes.
 
 ## Relational query API
 
@@ -312,7 +292,7 @@ const tenantScopedRules = Object.values(schema)
   .map((table) => scopeByColumn(table, table.tenantId, { columnName: "tenant_id" }));
 ```
 
-With either shape, the wrapper can scope root tables and joined tables with rules. Your schema still owns data consistency, such as preventing a task in one scope from referencing another scope's project. [Scoped references](#scoped-references) add an application-level check for that case.
+With either shape, the wrapper can scope root tables and joined tables with rules. Your schema still owns data consistency, such as preventing a task in one scope from referencing another scope's project.
 
 ## Strict mode
 
@@ -463,7 +443,7 @@ Not protected:
 - query builder methods reached after `.$unsafeUnscoped()` or through `_unsafeUnscopedDb`
 - tables or joined tables without rules
 - nested relational `with` rows on the RQBv2 object-filter API (Drizzle 1.0), which still fail closed; on the callback/SQL API (Drizzle 0.45) nested `with` includes are scoped automatically
-- invalid cross-scope rows that your database constraints allow, except writes through columns declared as [scoped references](#scoped-references)
+- invalid cross-scope rows that your database constraints allow
 - deliberate bypasses of the scoped DB capability
 
 RLS, database permissions, and other database-native controls can be layered with scoped handles when you need enforcement outside the typed application query-builder path.
@@ -537,13 +517,6 @@ type ScopeByColumnOptions<TScope> = {
   updateKey?: string | false; // advanced override; defaults to insertKey
   columnName?: string;
   equals?: (rowValue: unknown, scopeValue: TScope) => boolean; // insert/update validation
-  references?: ScopeReferenceEntry[]; // see "Scoped references"
-};
-
-type ScopeReferenceEntry = {
-  column: Column; // column on this table holding the reference
-  to: Column; // column on another scoped table it must match, inside the current scope
-  key?: string; // payload property; defaults to the column's table key
 };
 ```
 
@@ -573,7 +546,6 @@ type ScopeByColumnEntry<TScope> =
 type ScopeByColumnMapOptions = {
   queryName?: string;
   tableName?: string;
-  references?: ScopeReferenceEntry[];
 };
 ```
 
@@ -614,7 +586,6 @@ If a Drizzle upgrade changes the internal SQL chunk shape, this fails fast inste
 - `MissingScopedPredicateError`
 - `InvalidScopedInsertError`
 - `InvalidScopedUpdateError`
-- `InvalidScopedReferenceError`
 - `InvalidScopedConflictTargetError`
 
 You can replace these with custom error factories through the advanced `createScopedDb({ errors })` option.

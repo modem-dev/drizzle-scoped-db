@@ -1,8 +1,4 @@
-import { getTableName } from "drizzle-orm";
-
-import { getColumnTable } from "../drizzle-compat.js";
 import type { CreateScopedDbOptions, ScopedTableRule } from "../types.js";
-import { getRuleTableName } from "./scope.js";
 
 /** Minimal Drizzle-like surface used internally by the wrapper. */
 export type DrizzleLikeDb = {
@@ -119,31 +115,12 @@ function getRuleIndexes<TScope>(rules: ScopedTableRule<TScope>[]): RuleIndexes<T
     }
   }
 
-  assertReferenceTargetsHaveRules(rules, rulesByTable);
-
   const indexes = { rulesByTable, rulesByOriginalTableName, rulesByQueryName };
   ruleIndexCache.set(cacheKey, {
     rulesSnapshot: [...cacheKey],
     indexes: indexes as RuleIndexes<unknown>,
   });
   return indexes;
-}
-
-/** Reject references whose target table has no rule: there would be no scope to check them against. */
-function assertReferenceTargetsHaveRules<TScope>(
-  rules: readonly ScopedTableRule<TScope>[],
-  rulesByTable: WeakMap<object, ScopedTableRule<TScope>>,
-): void {
-  for (const rule of rules) {
-    for (const reference of rule.references ?? []) {
-      const targetTable = getColumnTable(reference.target);
-      if (!rulesByTable.has(targetTable)) {
-        throw new Error(
-          `Scoped reference "${reference.columnName}" on table "${getRuleTableName(rule)}" points at table "${getTableName(targetTable)}", which has no scope rule.`,
-        );
-      }
-    }
-  }
 }
 
 function rulesMatchSnapshot(

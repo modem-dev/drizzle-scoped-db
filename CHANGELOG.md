@@ -6,8 +6,7 @@ All notable user-visible changes to this project are documented in this file.
 
 ### Added
 
-- `references` option on `scopeByColumn` (both forms). Each entry names a column on the scoped table and the column it must match on another scoped table. Before an insert, update, or `onConflictDoUpdate` that sets the column, the wrapper verifies the written values exist inside the current scope of the target table and throws the new `InvalidScopedReferenceError` otherwise. Values that cannot be verified up front (SQL expressions, placeholders) fail closed.
-- `errors.invalidReference` factory for customizing that error, and the `ScopeReferenceEntry` type.
+- A JavaScript example that reuses a project from an existing scoped read to create a task without a preflight query or a new package API.
 
 ### Fixed
 

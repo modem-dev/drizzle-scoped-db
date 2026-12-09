@@ -9,7 +9,6 @@ import type {
   ScopedUpdateBuilder,
 } from "../types.js";
 import type { DrizzleLikeDb, NormalizedCreateScopedDbOptions } from "./options.js";
-import { combineReferenceGuards, createReferenceGuard, type ReferenceGuard } from "./references.js";
 import {
   assertWhereAllowed,
   createInvalidConflictTargetError,
@@ -24,18 +23,11 @@ import {
  * escape that returns the raw builder (already carrying the scoped values) for conflict/upsert
  * chaining. Safe dialect methods are allowlisted, validated where needed, and rewrapped when they
  * keep chaining; unknown raw builder methods throw instead of reopening unguarded builder state.
- *
- * When the rule declares scoped references, `guards` holds the check that must pass before any
- * terminal method runs the statement. Drizzle's conflict methods change the insert builder in place,
- * so every wrapper of one insert shares the holder: a check added by `.onConflictDoUpdate(...)` also
- * applies when the caller executes an earlier wrapper of the same builder.
  */
 function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult extends object>(
-  db: object,
   raw: TResult,
   rule: ScopedTableRule<TScope, TTable>,
   options: NormalizedCreateScopedDbOptions<TScope>,
-  guards: ReferenceGuardHolder | undefined,
 ): TResult {
   return new Proxy(
     {},
@@ -58,18 +50,8 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
           };
         }
 
-        const guarded = guards && getGuardedTerminal(raw, property, value, guards);
-        if (guarded) {
-          return guarded;
-        }
-
         if (property === "then" || property === "catch" || property === "finally") {
           return typeof value === "function" ? value.bind(raw) : value;
-        }
-
-        if (property === "$returningId" && typeof value === "function" && guards) {
-          return (...args: unknown[]) =>
-            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guards);
         }
 
         if ((property === "$returningId" || property === "run") && typeof value === "function") {
@@ -78,7 +60,7 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
 
         if (property === "returning" && typeof value === "function") {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(db, value.apply(raw, args) as TResult, rule, options, guards);
+            wrapScopedInsertResult(value.apply(raw, args) as TResult, rule, options);
         }
 
         if (property === "onConflictDoUpdate" && typeof value === "function") {
@@ -95,29 +77,13 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
                 : ((configRecord.setWhere ?? legacyWhere) as SQL | undefined);
             const setWhere = callerSetWhere ? and(callerSetWhere, scopeGuard) : scopeGuard;
             const guardedConfig = { ...configWithoutLegacyWhere, setWhere };
-            // The conflict update can repoint references too, so its payload is checked as well.
-            const setGuard = createReferenceGuard(
-              db,
-              rule,
-              [configRecord.set as Record<string, unknown>],
-              options,
-            );
-            if (guards) {
-              guards.current = combineReferenceGuards(guards.current, setGuard);
-            }
-            return wrapScopedInsertResult(
-              db,
-              value.call(raw, guardedConfig),
-              rule,
-              options,
-              guards,
-            );
+            return wrapScopedInsertResult(value.call(raw, guardedConfig), rule, options);
           };
         }
 
         if (property === "onConflictDoNothing" && typeof value === "function") {
           return (...args: unknown[]) =>
-            wrapScopedInsertResult(db, value.apply(raw, args), rule, options, guards);
+            wrapScopedInsertResult(value.apply(raw, args), rule, options);
         }
 
         if (property === "onDuplicateKeyUpdate" && typeof value === "function") {
@@ -136,51 +102,6 @@ function wrapScopedInsertResult<TScope, TTable extends ScopedTable, TResult exte
       },
     },
   ) as TResult;
-}
-
-/** The reference check a mutation must pass before it executes, shared by every wrapper of it. */
-type ReferenceGuardHolder = { current: ReferenceGuard | undefined };
-
-/**
- * For a mutation on a table with scoped references, return a replacement for a terminal method that
- * runs the current reference guard first, or `undefined` when `property` is not a terminal method.
- * The guard is read when the method runs, not when it is looked up.
- */
-function getGuardedTerminal(
-  raw: object,
-  property: string | symbol,
-  value: unknown,
-  guards: ReferenceGuardHolder,
-): unknown {
-  if (typeof value !== "function") {
-    return undefined;
-  }
-
-  if (property === "run") {
-    // `.run()` is synchronous on synchronous SQLite drivers, so the guard must not force a promise.
-    return (...args: unknown[]) => {
-      const pending = guards.current?.run();
-      return pending ? pending.then(() => value.apply(raw, args)) : value.apply(raw, args);
-    };
-  }
-
-  if (property !== "then" && property !== "catch" && property !== "finally") {
-    return undefined;
-  }
-
-  // Resolving with the raw builder executes it, after the guard has passed.
-  const execute = () =>
-    Promise.resolve()
-      .then(() => guards.current?.run())
-      .then(() => raw as PromiseLike<unknown>);
-  if (property === "then") {
-    return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
-      execute().then(onFulfilled, onRejected);
-  }
-  if (property === "catch") {
-    return (onRejected?: (reason: unknown) => unknown) => execute().catch(onRejected);
-  }
-  return (onFinally?: () => void) => execute().finally(onFinally);
 }
 
 function isUnsafeObjectPrototypeProperty(property: string | symbol): boolean {
@@ -241,10 +162,7 @@ export function createScopedInsertBuilder<TScope, TTable extends ScopedTable>(
         }
       }
 
-      const guards = rule.references && {
-        current: createReferenceGuard(db, rule, valuesArray, options),
-      };
-      return wrapScopedInsertResult(db, insertBuilder.values(valuesOrArray), rule, options, guards);
+      return wrapScopedInsertResult(insertBuilder.values(valuesOrArray), rule, options);
     },
   };
 }
@@ -266,15 +184,13 @@ export function createScopedUpdateBuilder<TScope, TTable extends ScopedTable>(
           throw createInvalidUpdateError(getRuleTableName(rule), values, options);
         }
       }
-      const guard = createReferenceGuard(db, rule, [values], options);
-      const guards = guard && { current: guard };
       const setBuilder = updateBuilder.set(values);
 
       return {
         where(condition: SQL | undefined) {
           assertWhereAllowed(condition, rule, options);
           const rawResult = setBuilder.where(scopeCondition(condition, rule, options));
-          return createScopedMutationResult(rawResult, guards);
+          return createScopedMutationResult(rawResult);
         },
       };
     },
@@ -300,14 +216,8 @@ export function createScopedDeleteBuilder<TScope, TTable extends ScopedTable>(
   };
 }
 
-/**
- * Wrap a mutation result with the scoped facade type while preserving dialect terminal methods.
- * `guards`, when present, verifies the mutation's scoped references before a terminal method runs it.
- */
-function createScopedMutationResult<TRaw>(
-  rawResult: TRaw,
-  guards?: ReferenceGuardHolder,
-): ScopedMutationResult<TRaw> {
+/** Wrap a mutation result with the scoped facade type while preserving dialect terminal methods. */
+function createScopedMutationResult<TRaw>(rawResult: TRaw): ScopedMutationResult<TRaw> {
   if (!rawResult || typeof rawResult !== "object") {
     return rawResult as ScopedMutationResult<TRaw>;
   }
@@ -329,18 +239,12 @@ function createScopedMutationResult<TRaw>(
         }
 
         const value = Reflect.get(rawResult as object, property, rawResult);
-        const guarded = guards && getGuardedTerminal(rawResult as object, property, value, guards);
-        if (guarded) {
-          return guarded;
-        }
-
         if (property === "then" || property === "catch" || property === "finally") {
           return typeof value === "function" ? value.bind(rawResult) : value;
         }
 
         if (property === "returning" && typeof value === "function") {
-          return (...args: unknown[]) =>
-            createScopedMutationResult(value.apply(rawResult, args), guards);
+          return (...args: unknown[]) => createScopedMutationResult(value.apply(rawResult, args));
         }
 
         if (property === "run" && typeof value === "function") {

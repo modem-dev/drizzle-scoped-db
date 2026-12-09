@@ -3,7 +3,6 @@ import { and, getTableName as drizzleGetTableName, type SQL } from "drizzle-orm"
 import {
   InvalidScopedConflictTargetError,
   InvalidScopedInsertError,
-  InvalidScopedReferenceError,
   InvalidScopedUpdateError,
   MissingScopedPredicateError,
   MissingScopedWhereError,
@@ -137,21 +136,5 @@ export function createInvalidConflictTargetError<TScope>(
   return (
     options.errors?.invalidConflictTarget?.(tableName, options.scopeName, options.scopeValue) ??
     new InvalidScopedConflictTargetError(options.scopeName, tableName)
-  );
-}
-
-/** Create the configured invalid-reference error. */
-export function createInvalidReferenceError<TScope>(
-  tableName: string,
-  columnName: string,
-  options: NormalizedCreateScopedDbOptions<TScope>,
-): Error {
-  return (
-    options.errors?.invalidReference?.(
-      tableName,
-      columnName,
-      options.scopeName,
-      options.scopeValue,
-    ) ?? new InvalidScopedReferenceError(options.scopeName, tableName, columnName)
   );
 }
