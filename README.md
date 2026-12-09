@@ -198,6 +198,29 @@ await workspaceDb
   .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)));
 ```
 
+## Require explicit scope on a project reference
+
+An insert checks the task's own `workspaceId`, not the workspace of its `projectId`. The [JavaScript example](examples/scoped-project-tasks.js) catches callers that forget to supply a project ID or declare its intended workspace. It throws before SQL if either is missing or the declared workspace differs from the active one. Otherwise, it sends one `INSERT` with no lookup.
+
+```js
+import { forWorkspace } from "./scoped-project-tasks.js";
+
+const workspaceDb = createScopedDb(db, {
+  scopeName: "workspace",
+  scopeValue: workspaceId, // from trusted request context
+  rules: [scopeByColumn(tasks, tasks.workspaceId)],
+});
+const work = forWorkspace(workspaceDb, workspaceId, { tasks });
+
+await work.createTask({
+  id: taskId,
+  title,
+  project: { id: projectId, workspaceId: intendedProjectWorkspaceId },
+});
+```
+
+This checks what the caller declared, not whether the project exists or actually belongs to that workspace. To prevent cross-workspace links for all writes, enforce a composite foreign key such as `(workspace_id, project_id) REFERENCES projects (workspace_id, id)`.
+
 ## Relational query API
 
 Declare `queryName` to scope `db.query.<name>.findFirst` and `findMany`.

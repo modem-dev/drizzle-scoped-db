@@ -4,6 +4,14 @@ All notable user-visible changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A JavaScript example that requires an explicit project ID and intended workspace before a task insert, without a lookup or a new package API.
+
+### Fixed
+
+- Scoped `insert(...)` results keep `.returning(...)`, `.onConflictDoNothing(...)`, and `.onConflictDoUpdate(...)` in their types on Drizzle 1.0 RC 6, whose `db.insert(table, ...columns)` signature the raw builder inference did not match.
+
 ## [0.17.0] - 2026-09-03
 
 ### Changed

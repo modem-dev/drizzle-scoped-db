@@ -44,9 +44,11 @@ const TASKS_DDL = `
     );
   `;
 
-export async function createPgIntegrationDb(): Promise<PgIntegrationDb> {
+export async function createPgIntegrationDb(logger?: {
+  logQuery(query: string): void;
+}): Promise<PgIntegrationDb> {
   const client = new PGlite();
-  const db = drizzle({ client });
+  const db = drizzle({ client, logger });
 
   await createPgIntegrationSchema(db);
 
