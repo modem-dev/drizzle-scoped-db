@@ -415,9 +415,12 @@ export type UnscopedInsertBuilder<TRaw, TTable> = Omit<
   ForwardChainMethod<TRaw, TTable, "onConflictDoUpdate"> &
   ForwardChainMethod<TRaw, TTable, "onDuplicateKeyUpdate">;
 
-/** Raw builder type a dialect returns from `db.insert(table)`, instantiated for `TTable`. */
+/**
+ * Raw builder type a dialect returns from `db.insert(table)`, instantiated for `TTable`. The rest
+ * parameter matches Drizzle 1.0's `insert(table, ...columns)` as well as the one-argument form.
+ */
 export type RawInsertBuilder<TDb, TTable = ScopedTable> = TDb extends {
-  insert: (table: TTable) => infer TInsert;
+  insert: (table: TTable, ...columns: never[]) => infer TInsert;
 }
   ? TInsert
   : unknown;

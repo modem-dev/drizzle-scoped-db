@@ -9,6 +9,10 @@ All notable user-visible changes to this project are documented in this file.
 - `references` option on `scopeByColumn` (both forms). Each entry names a column on the scoped table and the column it must match on another scoped table. Before an insert, update, or `onConflictDoUpdate` that sets the column, the wrapper verifies the written values exist inside the current scope of the target table and throws the new `InvalidScopedReferenceError` otherwise. Values that cannot be verified up front (SQL expressions, placeholders) fail closed.
 - `errors.invalidReference` factory for customizing that error, and the `ScopeReferenceEntry` type.
 
+### Fixed
+
+- Scoped `insert(...)` results keep `.returning(...)`, `.onConflictDoNothing(...)`, and `.onConflictDoUpdate(...)` in their types on Drizzle 1.0 RC 6, whose `db.insert(table, ...columns)` signature the raw builder inference did not match.
+
 ## [0.17.0] - 2026-09-03
 
 ### Changed
