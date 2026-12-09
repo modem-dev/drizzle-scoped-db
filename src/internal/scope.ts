@@ -9,7 +9,7 @@ import {
   MissingScopedWhereError,
 } from "../errors.js";
 import type { ScopedTableRule } from "../types.js";
-import type { NormalizedCreateScopedDbOptions } from "./options.js";
+import { getRuleForTable, type NormalizedCreateScopedDbOptions } from "./options.js";
 
 /** Validate required user-supplied SQL where shape for a scoped table. */
 export function assertWhereAllowed<TScope>(
@@ -68,14 +68,37 @@ export function scopeCondition<TScope>(
 export function requireScopePredicate<TScope>(
   rule: ScopedTableRule<TScope>,
   options: NormalizedCreateScopedDbOptions<TScope>,
+  dependents: readonly object[] = [],
 ): SQL {
-  const scopedPredicate = rule.where(options.scopeValue);
+  const scopedPredicate = resolveScopePredicate(rule, options, dependents);
   if (!scopedPredicate) {
     throw new Error(
       `Scoped rule for table "${getRuleTableName(rule)}" did not produce a scope predicate.`,
     );
   }
   return scopedPredicate;
+}
+
+/**
+ * Resolve a rule predicate, which may be absent. Rules scoped through a parent table read the
+ * parent's predicate through the resolver; `dependents` is the chain of tables already waiting on
+ * this one, so rules that depend on each other fail instead of recursing.
+ */
+export function resolveScopePredicate<TScope>(
+  rule: ScopedTableRule<TScope>,
+  options: NormalizedCreateScopedDbOptions<TScope>,
+  dependents: readonly object[] = [],
+): SQL | undefined {
+  return rule.where(options.scopeValue, (parentTable) => {
+    if (dependents.includes(parentTable)) {
+      throw new Error(
+        `Scoped rule for table "${getRuleTableName(rule)}" depends on itself through its parent tables.`,
+      );
+    }
+    // normalizeOptions already verified that every parent table has a rule.
+    const parentRule = getRuleForTable(parentTable, options) as ScopedTableRule<TScope>;
+    return requireScopePredicate(parentRule, options, [...dependents, rule.table]);
+  });
 }
 
 /** Resolve a rule's table name. */

@@ -240,6 +240,43 @@ Details:
 - With synchronous SQLite drivers the check is synchronous too, so `.run()` still throws at the call.
 - `.$unsafeUnscoped()` returns the raw builder and skips the check, like the other scoped guards.
 
+## Tables scoped through a parent
+
+Some tables have no scope column of their own. A comment belongs to a workspace only because its task does; a join table belongs through both sides. `scopeByColumn` has no column to point at, so these tables usually end up with no rule, and a table with no rule is not scoped:
+
+```ts
+// No rule on comments: this deletes any workspace's comment.
+await workspaceDb.delete(comments).where(eq(comments.id, commentId));
+```
+
+`scopeByParent` scopes such a table through the table it hangs off:
+
+```ts
+const rules = [
+  scopeByColumn(tasks, tasks.workspaceId),
+  scopeByColumn(labels, labels.workspaceId),
+  scopeByParent(comments, { column: comments.taskId, to: tasks.id }),
+  // A join table belongs to the scope only when both sides do.
+  scopeByParent(taskLabels, [
+    { column: taskLabels.taskId, to: tasks.id },
+    { column: taskLabels.labelId, to: labels.id },
+  ]),
+];
+
+// delete from comments
+// where comments.id = $1
+//   and comments.task_id in (select tasks.id from tasks where tasks.workspace_id = $2)
+await workspaceDb.delete(comments).where(eq(comments.id, commentId));
+```
+
+- Selects, joins, updates, deletes, and the conflict update of an upsert get the parent subquery injected. The parent's own rule supplies the inner predicate, so a parent can itself be scoped through a parent, and a change to the parent's rule carries over.
+- Inserts must set every parent key, and the wrapper verifies each one the same way as a [scoped reference](#scoped-references). So does an update that moves a row to another parent. An update that sets a parent key to `null` is rejected.
+- Strict mode can only require a `where` here, because there is no scope column for the caller to mention. The injected subquery is the guard.
+- Every parent table needs a rule, and a table cannot be its own parent. Rules that depend on each other in a loop throw when a query runs.
+- With the callback/SQL relational API (Drizzle 0.45), `queryName` roots and nested `with` includes of a parent-scoped table are scoped. The RQBv2 object-filter API (Drizzle 1.0) fails closed for them, like it does for `scopeByPredicate` rules.
+
+The subquery costs what an `IN` over an indexed parent key costs. If a child table is large and hot, a denormalized scope column with `scopeByColumn` is still the faster shape.
+
 ## Relational query API
 
 Declare `queryName` to scope `db.query.<name>.findFirst` and `findMany`.
@@ -291,6 +328,8 @@ This package works best when scope ownership is represented in your schema:
 - scoped rules for protected tables
 - indexes for scoped access paths, e.g. `(scope_id, id)` and `(scope_id, foreign_id)`
 - globally unique IDs or constraints that reject invalid cross-scope references
+
+Tables that carry no scope column of their own can be [scoped through a parent](#tables-scoped-through-a-parent).
 
 Write rules explicitly for small schemas, or generate them once from schema metadata in an app-specific facade.
 
@@ -461,7 +500,7 @@ Not protected:
 
 - raw SQL, `_unsafeUnscopedDb`, or helpers that close over the raw DB
 - query builder methods reached after `.$unsafeUnscoped()` or through `_unsafeUnscopedDb`
-- tables or joined tables without rules
+- tables or joined tables without rules, including child tables with no scope column until they get a [`scopeByParent`](#tables-scoped-through-a-parent) rule
 - nested relational `with` rows on the RQBv2 object-filter API (Drizzle 1.0), which still fail closed; on the callback/SQL API (Drizzle 0.45) nested `with` includes are scoped automatically
 - invalid cross-scope rows that your database constraints allow, except writes through columns declared as [scoped references](#scoped-references)
 - deliberate bypasses of the scoped DB capability
@@ -586,6 +625,22 @@ type ScopeByPredicateEntry<TScope> = {
 };
 
 type ScopeByPredicateOptions = {
+  queryName?: string;
+  tableName?: string;
+};
+```
+
+### `scopeByParent(table, parent, options)`
+
+```ts
+// One parent link, or an array when the table needs several parents in scope.
+type ScopeReferenceEntry = {
+  column: Column; // column on this table that holds the parent key
+  to: Column; // the parent's key column; its table must have a rule
+  key?: string;
+};
+
+type ScopeByParentOptions = {
   queryName?: string;
   tableName?: string;
 };

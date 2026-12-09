@@ -8,6 +8,7 @@ All notable user-visible changes to this project are documented in this file.
 
 - `references` option on `scopeByColumn` (both forms). Each entry names a column on the scoped table and the column it must match on another scoped table. Before an insert, update, or `onConflictDoUpdate` that sets the column, the wrapper verifies the written values exist inside the current scope of the target table and throws the new `InvalidScopedReferenceError` otherwise. Values that cannot be verified up front (SQL expressions, placeholders) fail closed.
 - `errors.invalidReference` factory for customizing that error, and the `ScopeReferenceEntry` type.
+- `scopeByParent(table, parent, options)` for tables that have no scope column and belong to the scope through one or more parent tables, such as comments on a task or a join table. Reads, updates, deletes, and upsert conflict updates are limited to rows whose parent key is inside the parent's scope; inserts and updates that set a parent key verify it like a scoped reference. Exports `ScopeByParentOptions` and `ScopePredicateResolver`.
 
 ### Fixed
 
